@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-11-28T20:00:19.602Z",
+  "builtAt": "2026-11-29T07:24:36.383Z",
   "cities": [
     {
       "city": "quebec",
@@ -10,7 +10,7 @@
       "timezone": "America/Montreal",
       "lang": "fr-FR",
       "phone": "+1-418-627-2511",
-      "updated": "20261127",
+      "updated": "20261128",
       "start": "20260824",
       "end": "20270319",
       "version": "",
@@ -24,8 +24,8 @@
       "zoom": 12.4,
       "counts": {
         "routes": 226,
-        "stops": 5889,
-        "trips": 70623,
+        "stops": 5891,
+        "trips": 70601,
         "services": 72,
         "timetableStops": 5776
       },
@@ -178,6 +178,14 @@
           "attribution": "Horaires et parcours STTR Trois-Rivières, données ouvertes.",
           "licenseUrl": "https://www.donneesquebec.ca/recherche/dataset/gtsf",
           "sourceUrl": "https://sttr.qc.ca/app/uploads/2026/08/sttr_aut26.zip"
+        }
+      ],
+      "staleFeeds": [
+        {
+          "agency": "STTR",
+          "feed": "sttr",
+          "fetchedAt": "2026-11-28T20:00:19.255Z",
+          "reason": "downloaded archive rejected: Command failed: unzip -Z1 .cache/gtfs/sttr.zip.part"
         }
       ]
     }
