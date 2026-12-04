@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-03T07:17:20.053Z",
+  "builtAt": "2026-12-04T07:55:11.437Z",
   "cities": [
     {
       "city": "quebec",
@@ -10,7 +10,7 @@
       "timezone": "America/Montreal",
       "lang": "fr-FR",
       "phone": "+1-418-627-2511",
-      "updated": "20261202",
+      "updated": "20261203",
       "start": "20260824",
       "end": "20270319",
       "version": "",
@@ -25,8 +25,8 @@
       "counts": {
         "routes": 226,
         "stops": 5894,
-        "trips": 65820,
-        "services": 71,
+        "trips": 70275,
+        "services": 72,
         "timetableStops": 5776
       },
       "agencies": [
@@ -100,14 +100,6 @@
           "attribution": "Horaires et parcours RTL Longueuil, données ouvertes.",
           "licenseUrl": "https://www.rtl-longueuil.qc.ca/donnees-ouvertes",
           "sourceUrl": "https://www.rtl-longueuil.qc.ca/transit/latestfeed/RTL.zip"
-        }
-      ],
-      "staleFeeds": [
-        {
-          "agency": "STM",
-          "feed": "stm",
-          "fetchedAt": "2026-12-02T02:23:22.418Z",
-          "reason": "download failed: curl exit 22 (HTTP error response)"
         }
       ]
     },
