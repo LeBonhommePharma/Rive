@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-10T02:59:16.748Z",
+  "builtAt": "2026-12-10T22:39:20.268Z",
   "cities": [
     {
       "city": "quebec",
@@ -10,7 +10,7 @@
       "timezone": "America/Montreal",
       "lang": "fr-FR",
       "phone": "+1-418-627-2511",
-      "updated": "20261209",
+      "updated": "20261210",
       "start": "20260824",
       "end": "20270319",
       "version": "",
@@ -24,7 +24,7 @@
       "zoom": 12.4,
       "counts": {
         "routes": 226,
-        "stops": 5896,
+        "stops": 5897,
         "trips": 64674,
         "services": 70,
         "timetableStops": 5776
@@ -57,10 +57,10 @@
       "timezone": "America/Montreal",
       "lang": "fr",
       "phone": "",
-      "updated": "20260824",
-      "start": "20260824",
+      "updated": "20261026",
+      "start": "20261026",
       "end": "20270404",
-      "version": "20261029135439_26N",
+      "version": "20261111085000_27J",
       "attribution": "Horaires et parcours STM, données ouvertes. Horaires et parcours STL Laval, données ouvertes. Horaires et parcours RTL Longueuil, données ouvertes.",
       "licenseUrl": "https://www.stm.info/fr/a-propos/developpeurs",
       "sourceUrl": "https://www.stm.info/sites/default/files/gtfs/gtfs_stm.zip",
@@ -70,11 +70,11 @@
       ],
       "zoom": 12.1,
       "counts": {
-        "routes": 566,
-        "stops": 17683,
-        "trips": 262006,
-        "services": 166,
-        "timetableStops": 17611
+        "routes": 563,
+        "stops": 17695,
+        "trips": 277719,
+        "services": 169,
+        "timetableStops": 17623
       },
       "agencies": [
         {
