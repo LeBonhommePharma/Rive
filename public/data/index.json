@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-10T22:39:20.268Z",
+  "builtAt": "2026-12-11T15:02:31.865Z",
   "cities": [
     {
       "city": "quebec",
@@ -112,10 +112,10 @@
       "timezone": "America/Toronto",
       "lang": "FR",
       "phone": "819-564-2687",
-      "updated": "20260622",
-      "start": "20260622",
-      "end": "20261220",
-      "version": "",
+      "updated": "20260817",
+      "start": "20260817",
+      "end": "20270103",
+      "version": "1.0",
       "attribution": "Horaires et parcours STS Sherbrooke, données ouvertes.",
       "licenseUrl": "https://www.sts.qc.ca/a-propos/la-sts/donnees-ouvertes/",
       "sourceUrl": "https://gtfs.sts.qc.ca:8443/gtfs/client/GTFS_clients.zip",
@@ -126,10 +126,10 @@
       "zoom": 12.6,
       "counts": {
         "routes": 58,
-        "stops": 1469,
-        "trips": 7642,
-        "services": 11,
-        "timetableStops": 1466
+        "stops": 1470,
+        "trips": 8219,
+        "services": 12,
+        "timetableStops": 1467
       },
       "agencies": [
         {
