@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-11T15:02:31.865Z",
+  "builtAt": "2026-12-12T09:31:59.115Z",
   "cities": [
     {
       "city": "quebec",
@@ -10,7 +10,7 @@
       "timezone": "America/Montreal",
       "lang": "fr-FR",
       "phone": "+1-418-627-2511",
-      "updated": "20261210",
+      "updated": "20261211",
       "start": "20260824",
       "end": "20270319",
       "version": "",
@@ -24,10 +24,10 @@
       "zoom": 12.4,
       "counts": {
         "routes": 226,
-        "stops": 5897,
-        "trips": 64674,
-        "services": 70,
-        "timetableStops": 5776
+        "stops": 5901,
+        "trips": 56329,
+        "services": 68,
+        "timetableStops": 5774
       },
       "agencies": [
         {
