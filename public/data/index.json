@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-13T04:23:54.555Z",
+  "builtAt": "2026-12-15T13:55:14.261Z",
   "cities": [
     {
       "city": "quebec",
@@ -70,11 +70,11 @@
       ],
       "zoom": 12.1,
       "counts": {
-        "routes": 563,
-        "stops": 17695,
-        "trips": 277719,
+        "routes": 566,
+        "stops": 17696,
+        "trips": 277793,
         "services": 169,
-        "timetableStops": 17623
+        "timetableStops": 17624
       },
       "agencies": [
         {
