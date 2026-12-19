@@ -54,7 +54,7 @@ const MAX_CSV_BYTES = 512 * 1024 * 1024;
 const MAX_CSV_LINE_BYTES = 2 * 1024 * 1024;
 const MAX_STREAM_ROWS = 10_000_000;
 const MAX_SYNC_ROWS = 1_000_000;
-const MAX_SHAPE_POINTS_PER_LINE = 10_000;
+export const MAX_SHAPE_POINTS_PER_LINE = 10_000;
 const REGISTRY_PATH = join(ROOT, "src", "lib", "registry.json");
 
 function prefixed(prefix, id) {
@@ -138,14 +138,7 @@ async function readCsvStream(path, onRow) {
 }
 
 function toMinutes(t) {
-  if (!t) return null;
-  const parts = t.split(":");
-  if (parts.length < 2) return null;
-  const h = Number(parts[0]);
-  const m = Number(parts[1]);
-  const s = Number(parts[2] || 0);
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
-  return h * 60 + m + (s >= 30 ? 1 : 0);
+  return gtfsMinutes(t);
 }
 
 function hexColor(value, fallback) {
@@ -211,6 +204,33 @@ function simplifyLine(coords, minMeters = 14) {
   }
   out.push(coords[coords.length - 1]);
   return out;
+}
+
+/**
+ * Encode one official shape the way the atlas stores it.
+ * `pointsInFileOrder` is `[sequence, lon, lat]` in shapes.txt order.
+ * Exact routes keep every vertex. Every other route is capped at
+ * MAX_SHAPE_POINTS_PER_LINE in file order, then thinned to 14 m.
+ * The cap happens before sorting so a caller that already truncated
+ * matches a caller that passes the raw list.
+ */
+export function encodeShapeTrajectory(pointsInFileOrder, exact) {
+  const source = exact ? pointsInFileOrder : pointsInFileOrder.slice(0, MAX_SHAPE_POINTS_PER_LINE);
+  const sorted = source.slice().sort((a, b) => a[0] - b[0]);
+  const coords = sorted.map((point) => [point[1], point[2]]);
+  return encodePolyline(exact ? coords : simplifyLine(coords));
+}
+
+/** GTFS departure/arrival clock time to whole minutes, seconds rounded half up. */
+export function gtfsMinutes(t) {
+  if (!t) return null;
+  const parts = t.split(":");
+  if (parts.length < 2) return null;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  const s = Number(parts[2] || 0);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+  return h * 60 + m + (s >= 30 ? 1 : 0);
 }
 
 function feedUrl(feed) {
@@ -497,10 +517,7 @@ async function ingestFeed(region, feed, dir) {
 
   const shapeLine = new Map();
   for (const [id, pts] of shapePoints) {
-    pts.sort((a, b) => a[0] - b[0]);
-    const coords = pts.map((p) => [p[1], p[2]]);
-    const line = exactShapes.has(id) ? coords : simplifyLine(coords);
-    shapeLine.set(id, encodePolyline(line));
+    shapeLine.set(id, encodeShapeTrajectory(pts, exactShapes.has(id)));
   }
 
   const representativeTrip = new Map();
