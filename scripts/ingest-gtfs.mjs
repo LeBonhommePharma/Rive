@@ -154,7 +154,16 @@ function hexColor(value, fallback) {
   return fallback;
 }
 
-function encodePolyline(coords, precision = 5) {
+/**
+ * RTC Métrobus 807 must keep every official shape vertex. The published
+ * course returns to quay B1 (stop 0:1442, T. de Marly) from 2026-12-19, and
+ * the 14 m thinner would drop that geometry below the live GTFS polyline.
+ */
+export function keepsExactGtfsShape(feedSlug, shortName) {
+  return feedSlug === "rtc" && shortName === "807";
+}
+
+export function encodePolyline(coords, precision = 5) {
   const factor = 10 ** precision;
   let prevLat = 0;
   let prevLng = 0;
@@ -452,6 +461,7 @@ async function ingestFeed(region, feed, dir) {
   }
 
   const wantedShapes = new Set();
+  const exactShapes = new Set();
   const chosenShape = new Map();
   for (const [skey, votes] of shapeVotes) {
     let best = "";
@@ -465,6 +475,9 @@ async function ingestFeed(region, feed, dir) {
     if (best) {
       chosenShape.set(skey, best);
       wantedShapes.add(best);
+      const routeId = skey.slice(0, skey.lastIndexOf("|"));
+      const route = routeById.get(routeId);
+      if (route && keepsExactGtfsShape(feed.slug, route.shortName)) exactShapes.add(best);
     }
   }
 
@@ -477,7 +490,7 @@ async function ingestFeed(region, feed, dir) {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
     const seq = Number(row.shape_pt_sequence || 0);
     const list = shapePoints.get(shapeId) || [];
-    if (list.length >= MAX_SHAPE_POINTS_PER_LINE) return;
+    if (!exactShapes.has(shapeId) && list.length >= MAX_SHAPE_POINTS_PER_LINE) return;
     list.push([seq, lon, lat]);
     shapePoints.set(shapeId, list);
   });
@@ -485,7 +498,8 @@ async function ingestFeed(region, feed, dir) {
   const shapeLine = new Map();
   for (const [id, pts] of shapePoints) {
     pts.sort((a, b) => a[0] - b[0]);
-    const line = simplifyLine(pts.map((p) => [p[1], p[2]]));
+    const coords = pts.map((p) => [p[1], p[2]]);
+    const line = exactShapes.has(id) ? coords : simplifyLine(coords);
     shapeLine.set(id, encodePolyline(line));
   }
 
