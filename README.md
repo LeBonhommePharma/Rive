@@ -78,7 +78,7 @@ commands below were last run on Node v26.7.0 / npm 11.19.0.
 
 ```bash
 npm install
-npm test        # 268 tests — no network
+npm test        # unit tests, plus one live RTC 807 check against the official GTFS zip
 npm run ingest  # downloads official GTFS zips — needs network, no API key
 npm run dev
 ```
@@ -142,9 +142,10 @@ metadata identical, so `builtAt` was pinned back and still reads
 
 ## Contributing
 
-Run `npm test` before opening a pull request. The suite is 268 tests,
-imports the shipped static modules directly, and needs no network — it ran in about
-10 seconds locally.
+Run `npm test` before opening a pull request. The suite imports the shipped
+static modules directly. `src/lib/rtc-807.test.ts` downloads the official RTC
+GTFS zip from the registry and checks Métrobus 807 against that live feed, so
+the run needs network. The rest of the suite does not.
 
 `deploy.yml` triggers only on `public/Transit/**`, `public/data/**`, `public/l10n/**`,
 `public/favicon.svg`, `scripts/publish-transit.mjs` and `.github/workflows/deploy.yml`.
