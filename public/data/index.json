@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-19T12:04:05.990Z",
+  "builtAt": "2026-12-19T18:01:34.961Z",
   "cities": [
     {
       "city": "quebec",
@@ -59,7 +59,7 @@
       "phone": "",
       "updated": "20261026",
       "start": "20261026",
-      "end": "20270404",
+      "end": "20270321",
       "version": "20261111085000_27J",
       "attribution": "Horaires et parcours STM, données ouvertes. Horaires et parcours STL Laval, données ouvertes. Horaires et parcours RTL Longueuil, données ouvertes.",
       "licenseUrl": "https://www.stm.info/fr/a-propos/developpeurs",
@@ -71,10 +71,10 @@
       "zoom": 12.1,
       "counts": {
         "routes": 566,
-        "stops": 17696,
-        "trips": 280128,
-        "services": 171,
-        "timetableStops": 17624
+        "stops": 17699,
+        "trips": 288464,
+        "services": 175,
+        "timetableStops": 17627
       },
       "agencies": [
         {
@@ -99,15 +99,7 @@
           "url": "http://www.rtl-longueuil.qc.ca",
           "attribution": "Horaires et parcours RTL Longueuil, données ouvertes.",
           "licenseUrl": "https://www.rtl-longueuil.qc.ca/donnees-ouvertes",
-          "sourceUrl": "https://www.rtl-longueuil.qc.ca/transit/latestfeed/RTL.zip"
-        }
-      ],
-      "staleFeeds": [
-        {
-          "agency": "RTL",
-          "feed": "rtl",
-          "fetchedAt": "2026-12-18T12:42:07.446Z",
-          "reason": "download failed: curl exit 6 (could not resolve host)"
+          "sourceUrl": "https://gtfs.rtl-longueuil.qc.ca/archive/2026/RTL_202610291532.zip"
         }
       ]
     },
