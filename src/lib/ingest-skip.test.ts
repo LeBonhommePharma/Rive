@@ -147,9 +147,12 @@ describe("city-scoped refresh skip", () => {
     // The bug: one `await ingestFeed(...)` throwing out of the region loop
     // took Québec, Sherbrooke and Trois-Rivières down with Montréal. A region
     // now returns its failure record instead of throwing past the loop.
-    assert.match(source, /for \(const region of wanted\) \{\s*const failure = await ingestRegion\(region, args\.force, feeds\);/);
-    assert.match(source, /cityFailures\.push\(failure\)/);
-    assert.match(source, /return describeRefreshFailure\(/);
+    assert.match(source, /for \(const region of wanted\) \{\s*const outcome = await ingestRegion\(region, args\.force, feeds\);/);
+    assert.match(source, /cityFailures\.push\(outcome\.failure\)/);
+    assert.match(source, /describeRefreshFailure\(/);
+    // A stale CDN edge is recorded beside the loop, not as a city failure.
+    assert.match(source, /staleEdges\.push\(outcome\.staleEdge\)/);
+    assert.doesNotMatch(source, /cityFailures\.push\(outcome\.staleEdge\)/);
   });
 
   it("keeps the coverage assert and writes nothing for a city that fails it", () => {
@@ -165,8 +168,22 @@ describe("city-scoped refresh skip", () => {
   it("fails the run when no city could be built at all", () => {
     const source = readFileSync(ingestPath, "utf8");
     assert.match(source, /No city could be rebuilt/);
-    // The index must not be rewritten on a total failure.
-    assert.match(source, /if \(code !== EXIT_FAILED\) writeIndexFromDisk\(OUT, regions, cityFailures\)/);
+    // The index must not be rewritten on a total failure. The list written on
+    // every other exit is the real failure list, not the stale-edge notices.
+    assert.match(source, /if \(code !== EXIT_FAILED\) writeIndexFromDisk\(OUT, regions, settled\.refreshFailures\)/);
+  });
+
+  it("dates an RTC zip before it can replace the last good archive", () => {
+    const source = readFileSync(ingestPath, "utf8");
+    const fetchFresh = source.slice(source.indexOf("function fetchFresh"), source.indexOf("function acquireFeed"));
+    const decide = fetchFresh.indexOf("rtcDownloadDisposition(start, committedStart)");
+    const promoteZip = fetchFresh.indexOf("renameSync(part, zipPath)");
+    const promoteDir = fetchFresh.indexOf("replaceExtractedFeed(staging, dir)");
+    assert.ok(decide > 0, "fetchFresh must date the staging extract");
+    assert.ok(promoteDir > decide, "the extracted feed must not be promoted before the date check");
+    assert.ok(promoteZip > decide, "the last good zip must not be replaced before the date check");
+    assert.ok(fetchFresh.includes('disposition.action === "skip-stale-edge"'));
+    assert.ok(fetchFresh.includes('disposition.action === "fail"'));
   });
 });
 

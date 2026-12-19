@@ -60,11 +60,14 @@ jobs:
       # The ingest script uses only Node built-ins and the checked-in catalog;
       # installing the Next.js dependency tree is unnecessary for this job.
       #
-      # Exit 0 = every feed fresh. Exit 3 = DEGRADED: an atlas was written but
-      # at least one feed came from a fallback archive or a city was skipped.
-      # The step lets 3 through so the cities that did refresh still get
-      # committed; "Report refresh status" fails the job afterwards. Anything
-      # else means nothing was written and fails here.
+      # Exit 0 = every feed fresh, or the only skips are stale CDN edges whose
+      # committed atlas is already newer (no downgrade, no refreshFailures,
+      # no commit when public/data is otherwise unchanged). Exit 3 = DEGRADED:
+      # an atlas was written but at least one feed came from a fallback archive
+      # or a city failed for a real error. The step lets 3 through so the
+      # cities that did refresh still get committed; "Report refresh status"
+      # fails the job afterwards. Anything else means nothing was written and
+      # fails here.
       - name: Download and pack official feeds
         id: ingest
         env:
@@ -138,12 +141,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run deploy.yml --repo "$GITHUB_REPOSITORY" --ref main
 
-      # Partial failure is RED, on purpose. A scheduled run's warning reaches
-      # nobody; a failed one notifies. A feed served from a fallback archive is
-      # transit data getting older with no one told, and that needs a human —
-      # the agency may have moved its URL (RTL's 403 lasted twelve days). The
-      # healthy cities were already committed above, so red here means "look
-      # at this", not "nothing shipped".
+      # A real partial failure is RED, on purpose. A scheduled run's warning
+      # reaches nobody; a failed one notifies. A feed served from a fallback
+      # archive is transit data getting older with no one told, and that needs
+      # a human — the agency may have moved its URL (RTL's 403 lasted twelve
+      # days). The healthy cities were already committed above, so red here
+      # means "look at this", not "nothing shipped".
+      #
+      # A stale CDN edge is not that failure. The committed atlas is already
+      # newer, nothing was downgraded, and the job stays green. The notice
+      # below is the record; refreshFailures is not.
       - name: Report refresh status
         if: always()
         env:
@@ -169,8 +176,11 @@ jobs:
               console.log(`::error title=Missing GTFS: ${row.feed} (${row.city})::${row.message}. No fallback archive; ${row.city} kept its previous atlas.`);
             }
           }
-          for (const row of report.cityFailures) {
+          for (const row of report.cityFailures || []) {
             console.log(`::error title=Skipped ${row.city}::${row.message}`);
+          }
+          for (const row of report.staleEdges || []) {
+            console.log(`::notice title=Stale CDN edge skipped: ${row.feed || row.city} (${row.city})::live feed_start_date ${row.liveDate} < committed atlas ${row.committedDate}. Newer atlas kept. Not a failure.`);
           }
           const code = runExitCode(report);
           if (code !== 0) {

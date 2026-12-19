@@ -46,6 +46,11 @@ jobs:
       # enforced: a summary exists, at least one test ran, every test passed.
       # `node --test` on a glob that matches nothing exits 0 with "tests 0",
       # so exit status alone cannot catch an empty suite.
+      #
+      # RTC Akamai may serve an older publication than the committed atlas.
+      # The trajectory and RTC 807 tests relax only that stale-edge case
+      # (live feed_start_date strictly before the atlas). A newer live feed,
+      # or a missing date, fails the suite so a stale atlas cannot pass.
       - name: "Gate A — tests (count reported; zero or any failure is red)"
         run: |
           set -euo pipefail

@@ -37,13 +37,14 @@ import {
   buildIndexPayload,
   curlArgs,
   describeRefreshFailure,
+  describeStaleEdgeSkip,
   formatAge,
   parseResponseHeaders,
   refreshFailureMessage,
   rtcAkamaiUrl,
-  runExitCode,
+  rtcDownloadDisposition,
+  settleRefreshRun,
   staleFeedRecord,
-  stalePublication,
   summaryMarkdown,
 } from "./gtfs-refresh.mjs";
 
@@ -298,14 +299,36 @@ function readFeedStartDate(dir) {
 }
 
 /**
+ * Swap `staging` into `dir` without a window where both copies are gone.
+ * A failed rename puts the previous extract back.
+ */
+function replaceExtractedFeed(staging, dir) {
+  const backup = `${dir}.bak-${process.pid}`;
+  rmSync(backup, { recursive: true, force: true });
+  if (existsSync(dir)) renameSync(dir, backup);
+  try {
+    renameSync(staging, dir);
+  } catch (error) {
+    if (!existsSync(dir) && existsSync(backup)) renameSync(backup, dir);
+    throw error;
+  }
+  rmSync(backup, { recursive: true, force: true });
+}
+
+/**
  * Download to a side file and promote it over the last good archive only after
- * it has been validated and extracted. A failed or corrupt download therefore
- * never destroys the archive the fallback depends on.
+ * it has been validated and the publication is not a downgrade. A failed,
+ * corrupt, or older download never replaces the zip the fallback depends on.
  *
  * RTC's Akamai CDN can serve an older zip than the one already committed.
- * Cache-bust headers and a query token are sent, and a feed_start_date older
- * than `committedStart` is retried, then refused. Refusing leaves the
- * committed atlas in place instead of publishing yesterday's schedules.
+ * Cache-bust headers and a query token are sent. The zip is extracted to a
+ * staging directory and dated before anything committed is touched:
+ *
+ *   live < committed     — retry, then StalePublicationError (not a failure)
+ *   live >= committed    — adopt
+ *   live date unreadable — retry, then a real error (do not adopt, do not
+ *                          pretend it was a stale edge)
+ *   no committed date    — adopt after validation
  */
 function fetchFresh(feed, zipPath, dir, committedStart = "") {
   const url = feedUrl(feed);
@@ -315,8 +338,10 @@ function fetchFresh(feed, zipPath, dir, committedStart = "") {
   for (let attempt = 1; attempt <= attempts; attempt++) {
     const part = `${zipPath}.part`;
     const headerPath = `${part}.headers`;
+    const staging = join(CACHE, `${feed.slug}.incoming-${process.pid}-${attempt}`);
     rmSync(part, { force: true });
     rmSync(headerPath, { force: true });
+    rmSync(staging, { recursive: true, force: true });
     try {
       const token = `${Date.now().toString(36)}${attempt}`;
       console.log(`Downloading ${feed.slug}…${bust ? ` (cache-bust ${attempt}/${attempts})` : ""}`);
@@ -328,19 +353,23 @@ function fetchFresh(feed, zipPath, dir, committedStart = "") {
       let headers = { etag: "", lastModified: "", xCache: "" };
       if (existsSync(headerPath)) headers = parseResponseHeaders(readFileSync(headerPath, "utf8"));
       try {
-        extractArchive(part, dir, feed.slug);
+        extractArchive(part, staging, feed.slug);
       } catch (error) {
         throw new Error(`downloaded archive rejected: ${refreshFailureMessage(error, ROOT)}`);
       }
-      const start = readFeedStartDate(dir);
+      const start = readFeedStartDate(staging);
       console.log(
         `  ${feed.slug}: feed_start_date=${start || "unknown"} etag=${headers.etag || "-"} last-modified=${headers.lastModified || "-"} x-cache=${headers.xCache || "-"}`,
       );
-      if (bust && stalePublication(start, committedStart)) {
-        lastError = new StalePublicationError(start, committedStart);
+      // Date the staging extract before promoting it over the last good zip.
+      const disposition = bust ? rtcDownloadDisposition(start, committedStart) : { action: "adopt" };
+      if (disposition.action === "skip-stale-edge") {
+        lastError = new StalePublicationError(disposition.liveDate, disposition.committedDate);
         console.log(`  !! ${feed.slug}: ${lastError.message}${attempt < attempts ? "; retrying" : ""}`);
         continue;
       }
+      if (disposition.action === "fail") throw new Error(disposition.message);
+      replaceExtractedFeed(staging, dir);
       renameSync(part, zipPath);
       const fetchedAt = new Date().toISOString();
       writeFileSync(
@@ -356,6 +385,7 @@ function fetchFresh(feed, zipPath, dir, committedStart = "") {
     } finally {
       rmSync(part, { force: true });
       rmSync(headerPath, { force: true });
+      rmSync(staging, { recursive: true, force: true });
     }
   }
   throw lastError ?? new Error(`download failed: ${feed.slug}`);
@@ -389,11 +419,20 @@ function acquireFeed(feed, force, options = {}) {
   }
 
   const message = refreshFailureMessage(fetchError, ROOT);
-  // A stale edge is not a usable fallback. Rebuilding from it, or from an
-  // older archive of the same publication, would commit a regression.
+  // A proven older CDN edge is not a failure and not a usable fallback.
+  // Rebuilding from it would downgrade the committed atlas. Leave both the
+  // atlas and the last good zip where they are.
   if (fetchError instanceof StalePublicationError) {
-    console.error(`  !! ${feed.slug}: ${message} — keeping the committed atlas.`);
-    return { dir, status: "failed", message };
+    console.log(
+      `  .. ${feed.slug}: stale CDN edge skipped (not a failure): live ${fetchError.liveDate} < committed ${fetchError.committedDate}. Keeping the newer atlas; no downgrade.`,
+    );
+    return {
+      dir,
+      status: "stale-edge",
+      message,
+      liveDate: fetchError.liveDate,
+      committedDate: fetchError.committedDate,
+    };
   }
   if (!existsSync(zipPath)) {
     console.error(`  !! ${feed.slug}: ${message} — and there is no last good archive to fall back to.`);
@@ -949,8 +988,9 @@ function writeIndexFromDisk(outDir, regions, failures = []) {
  *
  * Every feed is attempted, even after one fails, so each outcome is reported.
  * The city is only written when every feed produced usable data (fresh,
- * cached or fallback) and the merge passed the coverage assert; otherwise its
- * previous atlas stays on disk untouched and the reason is returned.
+ * cached or fallback) and the merge passed the coverage assert. Otherwise the
+ * previous atlas stays on disk. A real failure is returned for `refreshFailures`.
+ * A stale-edge skip is returned separately and is not a failure.
  */
 async function ingestRegion(region, force, feedRows) {
   // meta.updated is the primary feed's feed_start_date. Only that feed is
@@ -963,8 +1003,24 @@ async function ingestRegion(region, force, feedRows) {
   });
 
   const dead = acquired.find(({ outcome }) => outcome.status === "failed");
+  const staleEdgeFeed = acquired.find(({ outcome }) => outcome.status === "stale-edge");
+  const staleEdge = staleEdgeFeed
+    ? describeStaleEdgeSkip(
+        region.city,
+        staleEdgeFeed.feed,
+        staleEdgeFeed.outcome.liveDate,
+        staleEdgeFeed.outcome.committedDate,
+      )
+    : null;
   if (dead) {
-    return describeRefreshFailure(region.city, dead.feed, `feed ${dead.feed.slug} unavailable: ${dead.outcome.message}`);
+    return {
+      failure: describeRefreshFailure(region.city, dead.feed, `feed ${dead.feed.slug} unavailable: ${dead.outcome.message}`),
+      staleEdge,
+    };
+  }
+  if (staleEdge) {
+    console.log(`  .. ${region.city}: ${staleEdge.message} — committed atlas kept, no downgrade.`);
+    return { staleEdge };
   }
 
   let merged;
@@ -974,7 +1030,7 @@ async function ingestRegion(region, force, feedRows) {
     merged = mergePieces(region, pieces);
     await runCoverageAssert(merged);
   } catch (error) {
-    return describeRefreshFailure(region.city, null, error, ROOT);
+    return { failure: describeRefreshFailure(region.city, null, error, ROOT) };
   }
 
   const stale = acquired.filter(({ outcome }) => outcome.status === "fallback");
@@ -1007,28 +1063,35 @@ async function main() {
   const wanted = selectRegions(regions, args.city);
   const feeds = [];
   const cityFailures = [];
+  const staleEdges = [];
   let citiesBuilt = 0;
 
   for (const region of wanted) {
-    const failure = await ingestRegion(region, args.force, feeds);
-    if (failure) {
-      cityFailures.push(failure);
-      console.error(`  !! skipped ${region.city}, previous atlas kept: ${failure.message}`);
+    const outcome = await ingestRegion(region, args.force, feeds);
+    if (outcome?.failure) {
+      cityFailures.push(outcome.failure);
+      if (outcome.staleEdge) staleEdges.push(outcome.staleEdge);
+      console.error(`  !! skipped ${region.city}, previous atlas kept: ${outcome.failure.message}`);
+    } else if (outcome?.staleEdge) {
+      staleEdges.push(outcome.staleEdge);
     } else {
       citiesBuilt += 1;
     }
   }
 
-  const report = { citiesBuilt, citiesSkipped: cityFailures.length, feeds, cityFailures };
+  const settled = settleRefreshRun({ citiesBuilt, feeds, cityFailures, staleEdges });
+  const report = settled.report;
   const reportPath = process.env.GTFS_REFRESH_REPORT || join(CACHE, "refresh-report.json");
   mkdirSync(dirname(reportPath), { recursive: true });
   writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
 
-  const code = runExitCode(report);
-  // Every city failing is not one agency's outage — it is our breakage, or the
-  // network is gone. Change nothing, so a broken run cannot quietly republish
-  // the same bytes as if it had checked them.
-  if (code !== EXIT_FAILED) writeIndexFromDisk(OUT, regions, cityFailures);
+  const code = settled.code;
+  // Every city failing for a real error is not one agency's outage — it is our
+  // breakage, or the network is gone. Change nothing, so a broken run cannot
+  // quietly republish the same bytes as if it had checked them. A stale-edge
+  // no-op is not that case: refreshFailures stays empty and the index is
+  // rewritten only when its other content actually changed upstream.
+  if (code !== EXIT_FAILED) writeIndexFromDisk(OUT, regions, settled.refreshFailures);
 
   console.log(`\n${summaryMarkdown(report)}`);
   console.log(`Refresh report: ${relative(ROOT, reportPath)}`);

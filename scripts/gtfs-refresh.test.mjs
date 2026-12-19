@@ -12,17 +12,23 @@ import {
   ageDays,
   buildIndexPayload,
   cacheBustUrl,
+  canonicalPublicationDate,
   curlArgs,
   describeRefreshFailure,
+  describeStaleEdgeSkip,
   formatAge,
   parseResponseHeaders,
   publicationSkew,
+  publicationVerdict,
   refreshFailureMessage,
   rtcAkamaiUrl,
+  rtcDownloadDisposition,
   runExitCode,
+  settleRefreshRun,
   staleFeedRecord,
   stalePublication,
   summaryMarkdown,
+  trajectoryPublicationDecision,
 } from "./gtfs-refresh.mjs";
 
 const flagValue = (args, flag) => args[args.indexOf(flag) + 1];
@@ -66,17 +72,107 @@ test("RTC cache-bust sends no-cache headers and a query token without dropping t
   assert.ok(!plain.includes("Cache-Control: no-cache"));
 });
 
-test("an older RTC publication is refused and a different date is skew", () => {
+test("publication dates are real YYYYMMDD values, including leap days and year boundaries", () => {
+  assert.equal(canonicalPublicationDate("20261219"), "20261219");
+  assert.equal(canonicalPublicationDate(" 20261219 "), "20261219");
+  assert.equal(canonicalPublicationDate("20240229"), "20240229");
+  assert.equal(canonicalPublicationDate("20261231") < canonicalPublicationDate("20270101"), true);
+  for (const bad of ["", "   ", "not-a-date", "2026-12-18", "2026121", "20260231", "20251301", "20261200", "20250229", null, undefined]) {
+    assert.equal(canonicalPublicationDate(bad), "", `expected unreadable: ${String(bad)}`);
+  }
+});
+
+test("directional verdicts: match, stale-edge, atlas-behind, unreadable", () => {
+  assert.equal(publicationVerdict("20261219", "20261219"), "match");
+  assert.equal(publicationVerdict(" 20261219 ", "20261219"), "match");
+  assert.equal(publicationVerdict("20261218", "20261219"), "stale-edge");
+  assert.equal(publicationVerdict("20261231", "20270101"), "stale-edge");
+  assert.equal(publicationVerdict("20261220", "20261219"), "atlas-behind");
+  assert.equal(publicationVerdict("20270101", "20261231"), "atlas-behind");
+  for (const live of ["", "not-a-date", "2026-12-18", "20260231", "20251301"]) {
+    assert.equal(publicationVerdict(live, "20261219"), "unreadable", live);
+  }
+  assert.equal(publicationVerdict("20261219", ""), "unreadable");
+  assert.equal(publicationVerdict("20261219", "not-a-date"), "unreadable");
+  assert.equal(publicationVerdict("", ""), "unreadable");
+  // The boolean is true only for a proven older edge. A newer live feed must
+  // not look like skew, and an unreadable date must not look like a match.
+  assert.equal(publicationSkew("20261218", "20261219"), true);
+  assert.equal(publicationSkew("20261220", "20261219"), false);
+  assert.equal(publicationSkew("20261219", "20261219"), false);
+  assert.equal(publicationSkew("not-a-date", "20261219"), false);
+  assert.equal(publicationSkew("20260231", "20261219"), false);
+});
+
+test("Gate A relaxes only a stale RTC edge and keeps the other agencies strict", () => {
+  const match = trajectoryPublicationDecision({ rtcPrimary: true, liveStart: "20261219", atlasStart: "20261219" });
+  assert.equal(match.mode, "strict");
+  assert.equal(match.verdict, "match");
+  assert.equal(match.relax, false);
+
+  const stale = trajectoryPublicationDecision({ rtcPrimary: true, liveStart: "20261218", atlasStart: "20261219" });
+  assert.equal(stale.mode, "stale-edge");
+  assert.equal(stale.verdict, "stale-edge");
+  assert.equal(stale.relax, true);
+  assert.equal(stale.liveDate, "20261218");
+  assert.equal(stale.atlasDate, "20261219");
+
+  const behind = trajectoryPublicationDecision({ rtcPrimary: true, liveStart: "20261220", atlasStart: "20261219" });
+  assert.equal(behind.mode, "fail");
+  assert.equal(behind.verdict, "atlas-behind");
+  assert.equal(behind.relax, false);
+  assert.match(behind.message, /20261220/);
+  assert.match(behind.message, /20261219/);
+  assert.match(behind.message, /ingest must refresh/);
+  assert.match(behind.message, /will not relax/);
+
+  const missing = trajectoryPublicationDecision({ rtcPrimary: true, liveStart: "", atlasStart: "20261219" });
+  assert.equal(missing.mode, "fail");
+  assert.equal(missing.verdict, "unreadable");
+  assert.equal(missing.relax, false);
+  assert.match(missing.message, /live=missing/);
+  assert.match(missing.message, /refusing to relax/);
+
+  const garbage = trajectoryPublicationDecision({ rtcPrimary: true, liveStart: "20260231", atlasStart: "nope" });
+  assert.equal(garbage.mode, "fail");
+  assert.equal(garbage.verdict, "unreadable");
+  assert.equal(garbage.relax, false);
+
+  for (const agency of ["STLévis", "STM", "STL", "RTL", "STS", "STTR"]) {
+    const decision = trajectoryPublicationDecision({
+      rtcPrimary: false,
+      liveStart: "19990101",
+      atlasStart: "20991231",
+    });
+    assert.equal(decision.mode, "strict", agency);
+    assert.equal(decision.verdict, "match", agency);
+    assert.equal(decision.relax, false, agency);
+  }
+});
+
+test("an older RTC publication is refused and an undated zip is not a stale-edge no-op", () => {
   assert.equal(stalePublication("20261218", "20261219"), true);
   assert.equal(stalePublication("20261219", "20261219"), false);
   assert.equal(stalePublication("20261220", "20261219"), false);
   assert.equal(stalePublication("", "20261219"), false);
   assert.equal(stalePublication("20261218", ""), false);
-  assert.equal(publicationSkew("20261218", "20261219"), true);
-  assert.equal(publicationSkew("20261220", "20261219"), true);
-  assert.equal(publicationSkew("20261219", "20261219"), false);
-  assert.equal(publicationSkew("not-a-date", "20261219"), false);
+  assert.equal(stalePublication("20260231", "20261219"), false);
+  assert.equal(rtcDownloadDisposition("20261219", "20261219").action, "adopt");
+  assert.equal(rtcDownloadDisposition("20261220", "20261219").action, "adopt");
+  assert.equal(rtcDownloadDisposition("20261218", "").action, "adopt");
+  const stale = rtcDownloadDisposition("20261218", "20261219");
+  assert.equal(stale.action, "skip-stale-edge");
+  assert.equal(stale.liveDate, "20261218");
+  assert.equal(stale.committedDate, "20261219");
+  for (const live of ["", "not-a-date", "20260231", "2026-12-18"]) {
+    const refused = rtcDownloadDisposition(live, "20261219");
+    assert.equal(refused.action, "fail", live);
+    assert.match(refused.message, /refusing to adopt/);
+    assert.match(refused.message, /20261219/);
+  }
   const error = new StalePublicationError("20261218", "20261219");
+  assert.equal(error.liveDate, "20261218");
+  assert.equal(error.committedDate, "20261219");
   assert.equal(
     refreshFailureMessage(error),
     "stale CDN publication feed_start_date 20261218 is older than committed 20261219",
@@ -185,6 +281,99 @@ test("exit code: any fallback, failed feed or skipped city is DEGRADED, never OK
 test("exit code: nothing built is FAILED", () => {
   assert.equal(runExitCode({ citiesBuilt: 0, citiesSkipped: 4, feeds: [row("failed")] }), EXIT_FAILED);
   assert.equal(runExitCode(null), EXIT_FAILED);
+  assert.equal(runExitCode({ citiesBuilt: 0, citiesSkipped: 0, feeds: [] }), EXIT_FAILED);
+});
+
+test("a stale-edge no-op exits 0 and stays out of refreshFailures", () => {
+  const stale = describeStaleEdgeSkip("quebec", { slug: "rtc", agencyHint: "RTC" }, "20261218", "20261219");
+  assert.equal(stale.feed, "rtc");
+  assert.equal(stale.agency, "RTC");
+  assert.match(stale.message, /20261218/);
+  assert.match(stale.message, /20261219/);
+  assert.equal(
+    JSON.stringify(stale),
+    JSON.stringify(describeStaleEdgeSkip("quebec", { slug: "rtc", agencyHint: "RTC" }, "20261218", "20261219")),
+  );
+
+  const kept = settleRefreshRun({
+    citiesBuilt: 3,
+    feeds: [row("stale-edge", { city: "quebec", feed: "rtc" }), row("fresh", { city: "montreal", feed: "stm" })],
+    cityFailures: [],
+    staleEdges: [stale],
+  });
+  assert.equal(kept.code, EXIT_OK);
+  assert.deepEqual(kept.refreshFailures, []);
+  const payload = buildIndexPayload("t", [{ city: "quebec" }, { city: "montreal" }], kept.refreshFailures);
+  assert.equal("refreshFailures" in payload, false);
+  assert.equal(JSON.stringify(payload).includes("stale CDN"), false);
+
+  // The only city in the run was skipped because the edge is older. The
+  // committed atlas is already newer, so this is still a clean success.
+  const quebecOnly = settleRefreshRun({
+    citiesBuilt: 0,
+    feeds: [row("stale-edge", { city: "quebec", feed: "rtc", message: stale.message })],
+    cityFailures: [],
+    staleEdges: [stale],
+  });
+  assert.equal(quebecOnly.code, EXIT_OK);
+  assert.deepEqual(quebecOnly.refreshFailures, []);
+  const md = summaryMarkdown(quebecOnly.report);
+  assert.match(md, /stale CDN edge kept the newer atlas/);
+  assert.match(md, /live 20261218 < committed 20261219/);
+  assert.match(md, /stale-edge \(kept newer atlas\)/);
+  assert.doesNotMatch(md, /DEGRADED|FAILED|refreshFailures/);
+});
+
+test("a real failure is recorded and a mixed batch stays non-zero", () => {
+  const stale = describeStaleEdgeSkip("quebec", { slug: "rtc", agencyHint: "RTC" }, "20261218", "20261219");
+  const real = describeRefreshFailure(
+    "montreal",
+    { slug: "stm", agencyHint: "STM", url: "https://www.stm.info/gtfs.zip" },
+    "download failed: curl exit 22 (HTTP error response)",
+  );
+
+  const realOnly = settleRefreshRun({
+    citiesBuilt: 2,
+    feeds: [row("fresh"), row("failed", { city: "montreal", feed: "stm", message: real.message })],
+    cityFailures: [real],
+    staleEdges: [],
+  });
+  assert.equal(realOnly.code, EXIT_DEGRADED);
+  assert.deepEqual(realOnly.refreshFailures, [real]);
+  assert.deepEqual(buildIndexPayload("t", [{ city: "quebec" }], realOnly.refreshFailures).refreshFailures, [real]);
+
+  const mixed = settleRefreshRun({
+    citiesBuilt: 2,
+    feeds: [
+      row("stale-edge", { city: "quebec", feed: "rtc" }),
+      row("failed", { city: "montreal", feed: "stm", message: real.message }),
+      row("fresh", { city: "sherbrooke", feed: "sts" }),
+    ],
+    cityFailures: [real],
+    staleEdges: [stale],
+  });
+  assert.equal(mixed.code, EXIT_DEGRADED);
+  assert.notEqual(mixed.code, EXIT_OK);
+  assert.deepEqual(mixed.refreshFailures.map((entry) => entry.city), ["montreal"]);
+  assert.equal(mixed.staleEdges[0].city, "quebec");
+  const mixedPayload = buildIndexPayload("t", [{ city: "sherbrooke" }, { city: "trois-rivieres" }], mixed.refreshFailures);
+  assert.deepEqual(mixedPayload.refreshFailures, [real]);
+  assert.equal(JSON.stringify(mixedPayload).includes("quebec"), false);
+  const mixedMd = summaryMarkdown(mixed.report);
+  assert.match(mixedMd, /DEGRADED/);
+  assert.match(mixedMd, /stale CDN edge skipped \(not a failure\)/);
+  assert.match(mixedMd, /\*\*montreal\*\* kept its previous atlas/);
+
+  // Nothing rebuilt, but one city really failed: still a hard failure, and the
+  // real error is the only refreshFailures entry. The stale edge is not one.
+  const noneBuilt = settleRefreshRun({
+    citiesBuilt: 0,
+    feeds: [row("stale-edge"), row("failed")],
+    cityFailures: [real],
+    staleEdges: [stale],
+  });
+  assert.equal(noneBuilt.code, EXIT_FAILED);
+  assert.deepEqual(noneBuilt.refreshFailures, [real]);
 });
 
 test("the summary names stale feeds and their data age", () => {

@@ -21,7 +21,12 @@
  * still fails on the larger retimes and on 13D. When every cache-bust attempt
  * returns a different feed_start_date, route identity stays strict and the
  * geometry, hops and timetable of the other publication are not treated as
- * bugs in this one. A same-date mismatch still fails.
+ * bugs in this one. The comparison is directional. A live date equal to the
+ * atlas is a full match. A live date strictly older than the atlas is the
+ * stale-edge case above (`verdict=stale-edge`). A live date strictly newer
+ * than the atlas fails: the committed atlas is behind and ingest has to
+ * refresh, and Gate A does not relax. A missing or impossible date fails
+ * closed the same way. The other six agencies are never on this path.
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -42,8 +47,8 @@ import {
   cacheBustUrl,
   cacheBypassCurlArgs,
   parseResponseHeaders,
-  publicationSkew,
   rtcAkamaiUrl,
+  trajectoryPublicationDecision,
 } from "../../scripts/gtfs-refresh.mjs";
 import type { Atlas, Timetable } from "./atlas/types";
 
@@ -373,7 +378,8 @@ function minutesMatch(label: string, expected: Map<string, MinuteSet>, live: Map
 async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable: Timetable, today: string): Promise<void> {
   // meta.updated is the primary feed's feed_start_date. RTC is Québec's primary
   // and the only host whose edges serve two publications at once.
-  const expectedStart = feed.slug === region.feeds[0]?.slug && rtcAkamaiUrl(feed.url) ? atlas.meta.updated : "";
+  const rtcPrimary = feed.slug === region.feeds[0]?.slug && rtcAkamaiUrl(feed.url);
+  const expectedStart = rtcPrimary ? atlas.meta.updated : "";
   await withOfficialFeed(feed.url, expectedStart, async (dir, fetched) => {
     const feedInfo: CsvRow = {};
     await readCsv(join(dir, "feed_info.txt"), (row) => Object.assign(feedInfo, row));
@@ -409,12 +415,21 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
     });
     assert.ok(liveRoutes.size > 0, `${feed.agencyHint} published no routes`);
 
-    const skew = publicationSkew(feedStart, expectedStart);
-    if (skew) {
-      // Different publication. Route identity is stable across the 20261218 /
+    const decision = trajectoryPublicationDecision({
+      rtcPrimary,
+      liveStart: feedStart,
+      atlasStart: atlas.meta.updated,
+    });
+    if (decision.mode === "fail") {
+      assert.fail(`${region.city}/${feed.agencyHint}: ${decision.message}`);
+    }
+    if (decision.relax) {
+      // Stale CDN edge: live feed_start_date is strictly older than the
+      // committed atlas. Route identity is stable across the 20261218 /
       // 20261219 RTC split and a missing route is still a bug. Stop sequences,
       // polylines, hops and timetable minutes are not: those moved with the
       // publication (13D's stop and shape, hop deltas up to 13 minutes).
+      // A newer live feed never reaches this branch.
       const atlasRoutes = atlas.routes.filter((route) => route.agencyId === feed.agencyHint);
       assert.equal(atlasRoutes.length, liveRoutes.size, `${feed.agencyHint} route count`);
       const atlasById = new Map(atlasRoutes.map((route) => [route.id, route]));
@@ -425,7 +440,7 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
         assert.equal(stored.agencyId, feed.agencyHint, `${routeId} agency`);
       }
       console.log(
-        `TRAJECTORY ${region.city} | ${feed.agencyHint} | live=${feedStart} atlas=${expectedStart} | routes=${liveRoutes.size} | etag=${fetched.etag || "-"} | last-modified=${fetched.lastModified || "-"} | x-cache=${fetched.xCache || "-"} | verdict=skew`,
+        `TRAJECTORY ${region.city} | ${feed.agencyHint} | live=${decision.liveDate} atlas=${decision.atlasDate} | routes=${liveRoutes.size} | etag=${fetched.etag || "-"} | last-modified=${fetched.lastModified || "-"} | x-cache=${fetched.xCache || "-"} | verdict=stale-edge`,
       );
       return;
     }
