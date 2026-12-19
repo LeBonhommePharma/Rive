@@ -82,7 +82,7 @@ commands below were last run on Node v26.7.0 / npm 11.19.0.
 
 ```bash
 npm install
-npm test        # unit tests, plus live trajectory checks against every official GTFS zip
+npm test        # src/lib/*.test.ts and scripts/*.test.mjs, including live GTFS checks
 npm run ingest  # downloads official GTFS zips — needs network, no API key
 npm run dev
 ```
@@ -154,11 +154,15 @@ download the official GTFS zips named in `src/lib/registry.json` and check the
 shipped atlases against those live feeds, so the run needs network. The rest
 of the suite does not.
 
-`deploy.yml` triggers only on `public/Transit/**`, `public/data/**`, `public/l10n/**`,
-`public/favicon.svg`, `scripts/publish-transit.mjs` and `.github/workflows/deploy.yml`.
-**A commit touching only `src/`, tests, `ios/` or `native/` starts no workflow.** CI
-staying quiet on your pull request is the path filter, not a failure. Use
-`workflow_dispatch` if you need the gate to run anyway.
+`deploy.yml` triggers on `public/Transit/**`, `public/data/**`, `public/l10n/**`,
+`public/favicon.svg`, `scripts/publish-transit.mjs`, `scripts/*.test.mjs`,
+`package.json` and `.github/workflows/deploy.yml`. A commit that only touches
+`src/`, `ios/` or `native/` starts no workflow. `package.json` and
+`scripts/*.test.mjs` do, so Gate A runs `npm test` — `src/lib/*.test.ts` and
+`scripts/*.test.mjs` in one `node --test` process — when the test command or
+the script-side suite changes. CI staying quiet on a pull request that only
+touches `src/` is the path filter, not a failure. Use `workflow_dispatch` if
+you need the gate to run anyway.
 
 Treat the ingest and the test suite as load-bearing. Do not weaken the gate to get a
 build out; `DEPLOY.md` documents the rollback path instead.

@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --experimental-strip-types --import ./scripts/node-ts-hooks.mjs --test src/lib/*.test.ts",
+    "test": "node --experimental-strip-types --import ./scripts/node-ts-hooks.mjs --test src/lib/*.test.ts scripts/*.test.mjs",
     "tui": "node --experimental-strip-types --import ./scripts/node-ts-hooks.mjs src/lib/tui.ts",
     "ingest": "node --max-old-space-size=8192 scripts/ingest-gtfs.mjs",
     "ingest:force": "node --max-old-space-size=8192 scripts/ingest-gtfs.mjs --force",
