@@ -8,12 +8,18 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createReadStream, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { describe, it } from "node:test";
 import { encodePolyline, keepsExactGtfsShape } from "../../scripts/ingest-gtfs.mjs";
+import {
+  cacheBustUrl,
+  cacheBypassCurlArgs,
+  parseResponseHeaders,
+  publicationSkew,
+} from "../../scripts/gtfs-refresh.mjs";
 import type { Atlas, Timetable } from "./atlas/types";
 import { decodePolyline } from "./geo";
 import { activeServiceIndexes } from "./services";
@@ -119,22 +125,77 @@ describe("RTC route 807 live GTFS trajectories", () => {
       assert.equal(rtc.agency, "RTC");
       assert.equal(rtc.url, RTC_FEED_URL);
 
+      const atlas = JSON.parse(readFileSync(join(process.cwd(), "public/data/quebec/atlas.json"), "utf8")) as Atlas;
+      const timetable = JSON.parse(
+        readFileSync(join(process.cwd(), "public/data/quebec/timetable.json"), "utf8"),
+      ) as Timetable;
       const dir = mkdtempSync(join(tmpdir(), "rtc-807-"));
       try {
-        const zip = join(dir, "googletransit.zip");
-        execFileSync("curl", ["-fsSL", "--retry", "3", "--retry-all-errors", "-o", zip, rtc.url], {
-          stdio: "pipe",
-        });
-        execFileSync("unzip", ["-o", "-q", zip, "-d", dir], { stdio: "pipe" });
+        // Three cache-busted downloads. Akamai's RTC cache key ignores the
+        // query string, so a stale edge stays stale; keep the greatest
+        // feed_start_date when one attempt does reach the newer object.
+        let feedDir = "";
+        let bestStart = "";
+        let fetched = { etag: "", lastModified: "", xCache: "" };
+        let lastError: unknown;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          const attemptDir = join(dir, `attempt-${attempt}`);
+          const zip = join(dir, `googletransit-${attempt}.zip`);
+          const headerPath = join(dir, `headers-${attempt}.txt`);
+          try {
+            execFileSync(
+              "curl",
+              [
+                "-fL",
+                "--retry",
+                "3",
+                "--retry-all-errors",
+                "--retry-delay",
+                "2",
+                "--connect-timeout",
+                "30",
+                "-D",
+                headerPath,
+                ...cacheBypassCurlArgs(),
+                "-o",
+                zip,
+                cacheBustUrl(rtc.url, `${Date.now().toString(36)}${attempt}`),
+              ],
+              { stdio: "pipe" },
+            );
+            execFileSync("unzip", ["-o", "-q", zip, "-d", attemptDir], { stdio: "pipe" });
+            rmSync(zip, { force: true });
+            const info: CsvRow = {};
+            await readCsv(join(attemptDir, "feed_info.txt"), (row) => Object.assign(info, row));
+            const start = info.feed_start_date || "";
+            const headers = existsSync(headerPath) ? parseResponseHeaders(readFileSync(headerPath, "utf8")) : fetched;
+            const matches = start === atlas.meta.updated;
+            const newer = /^\d{8}$/.test(start) && (!bestStart || start > bestStart);
+            if (!feedDir || matches || newer) {
+              feedDir = attemptDir;
+              bestStart = start;
+              fetched = {
+                etag: headers.etag || "",
+                lastModified: headers.lastModified || "",
+                xCache: headers.xCache || "",
+              };
+            }
+            if (matches) break;
+          } catch (error) {
+            lastError = error;
+            rmSync(zip, { force: true });
+          }
+        }
+        if (!feedDir) throw lastError instanceof Error ? lastError : new Error("RTC zip download failed");
 
         const feedInfo: CsvRow = {};
-        await readCsv(join(dir, "feed_info.txt"), (row) => Object.assign(feedInfo, row));
+        await readCsv(join(feedDir, "feed_info.txt"), (row) => Object.assign(feedInfo, row));
         assert.match(feedInfo.feed_start_date || "", /^\d{8}$/);
         assert.match(feedInfo.feed_end_date || "", /^\d{8}$/);
         assert.match(feedInfo.feed_publisher_name || "", /transport de la capitale/i);
 
         const calendar = new Map<string, { days: number[]; start: string; end: string }>();
-        await readCsv(join(dir, "calendar.txt"), (row) => {
+        await readCsv(join(feedDir, "calendar.txt"), (row) => {
           if (!row.service_id) return;
           calendar.set(row.service_id, {
             days: ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].map((day) =>
@@ -146,7 +207,7 @@ describe("RTC route 807 live GTFS trajectories", () => {
         });
         const added = new Map<string, Set<string>>();
         const removed = new Map<string, Set<string>>();
-        await readCsv(join(dir, "calendar_dates.txt"), (row) => {
+        await readCsv(join(feedDir, "calendar_dates.txt"), (row) => {
           if (!row.service_id || !/^\d{8}$/.test(row.date)) return;
           const bucket = row.exception_type === "2" ? removed : added;
           const dates = bucket.get(row.service_id) || new Set<string>();
@@ -176,14 +237,14 @@ describe("RTC route 807 live GTFS trajectories", () => {
         );
 
         const routeIds = new Set<string>();
-        await readCsv(join(dir, "routes.txt"), (row) => {
+        await readCsv(join(feedDir, "routes.txt"), (row) => {
           if (row.route_short_name === "807" && row.agency_id === "RTC") routeIds.add(row.route_id);
         });
         assert.deepEqual([...routeIds], ["807"]);
 
         type Trip = { id: string; serviceId: string; shapeId: string; direction: string; headsign: string };
         const trips: Trip[] = [];
-        await readCsv(join(dir, "trips.txt"), (row) => {
+        await readCsv(join(feedDir, "trips.txt"), (row) => {
           if (!routeIds.has(row.route_id)) return;
           assert.ok(row.trip_id && row.shape_id && row.service_id, `807 trip missing ids: ${JSON.stringify(row)}`);
           trips.push({
@@ -210,7 +271,7 @@ describe("RTC route 807 live GTFS trajectories", () => {
 
         const wantedTrips = new Set(trips.map((trip) => trip.id));
         const stopSeq = new Map<string, Array<{ seq: number; stopId: string }>>();
-        await readCsv(join(dir, "stop_times.txt"), (row) => {
+        await readCsv(join(feedDir, "stop_times.txt"), (row) => {
           if (!wantedTrips.has(row.trip_id)) return;
           const list = stopSeq.get(row.trip_id) || [];
           list.push({ seq: Number(row.stop_sequence || 0), stopId: row.stop_id });
@@ -226,7 +287,7 @@ describe("RTC route 807 live GTFS trajectories", () => {
         const shapesNeeded = new Set(currentTrips.map((trip) => trip.shapeId));
         const shapePoints = new Map<string, Array<{ seq: number; order: number; lon: number; lat: number }>>();
         let shapeOrder = 0;
-        await readCsv(join(dir, "shapes.txt"), (row) => {
+        await readCsv(join(feedDir, "shapes.txt"), (row) => {
           if (!shapesNeeded.has(row.shape_id)) return;
           const lon = Number(row.shape_pt_lon);
           const lat = Number(row.shape_pt_lat);
@@ -239,7 +300,7 @@ describe("RTC route 807 live GTFS trajectories", () => {
         const stops = new Map<string, CsvRow>();
         const stopIds = new Set<string>([MARLY_QUAY_STOP_ID, RETIRED_MARLY_STOP_ID]);
         for (const trip of currentTrips) for (const stopId of sequenceOf(trip.id)) stopIds.add(stopId);
-        await readCsv(join(dir, "stops.txt"), (row) => {
+        await readCsv(join(feedDir, "stops.txt"), (row) => {
           if (stopIds.has(row.stop_id)) stops.set(row.stop_id, row);
         });
         const quay = stops.get(MARLY_QUAY_STOP_ID);
@@ -288,12 +349,14 @@ describe("RTC route 807 live GTFS trajectories", () => {
         assert.notEqual(outbound[0].shapeId, returning[0].shapeId);
         assert.ok(outbound[0].stops.length > 2 && returning[0].stops.length > 2);
 
-        const atlas = JSON.parse(readFileSync(join(process.cwd(), "public/data/quebec/atlas.json"), "utf8")) as Atlas;
-        const timetable = JSON.parse(
-          readFileSync(join(process.cwd(), "public/data/quebec/timetable.json"), "utf8"),
-        ) as Timetable;
         const route = atlas.routes.find((item) => item.shortName === "807" && item.agencyId === "RTC");
         assert.ok(route, "Québec atlas is missing RTC route 807");
+        const samePublication = !publicationSkew(feedInfo.feed_start_date || "", atlas.meta.updated);
+        if (!samePublication) {
+          console.log(
+            `RTC 807 publication skew live=${feedInfo.feed_start_date} atlas=${atlas.meta.updated} etag=${fetched.etag || "-"} last-modified=${fetched.lastModified || "-"} x-cache=${fetched.xCache || "-"}`,
+          );
+        }
         assert.equal(route.dirs.length, patternList.length);
 
         for (const pattern of patternList) {
@@ -368,7 +431,10 @@ describe("RTC route 807 live GTFS trajectories", () => {
           for (const index of row.s) {
             const serviceId = atlas.services[index];
             assert.ok(serviceId, `timetable service index ${index} is not in the atlas`);
-            if (!runsOnOrAfter(serviceId) && datesByService.has(serviceId)) {
+            // Service ids are not stable across RTC publications (the 20261219
+            // atlas and the 20261218 zip disagree). Only a same-date zip can
+            // convict a timetable service of not running.
+            if (samePublication && !runsOnOrAfter(serviceId) && datesByService.has(serviceId)) {
               assert.fail(
                 `timetable service ${serviceId} at ${MARLY_QUAY_STOP_ID} is not a live 807 service on or after ${MARLY_RETURN_EFFECTIVE}`,
               );

@@ -6,11 +6,26 @@
  * fixture. Stop-name strings are not compared: cdn.rtcquebec.ca has served
  * different stop_name values for the same stop id across Akamai edges
  * (0:1493 "Cartier/1493" vs "De Salaberry" on 2026-12-19). Stop ids, codes,
- * coordinates, stop sequences, polylines and timetable minutes stay exact.
+ * coordinates, stop sequences, polylines and timetable minutes stay exact
+ * when the live zip is the same publication as the atlas (`feed_start_date`
+ * === `meta.updated`).
+ *
+ * That host is Akamai, and on 2026-12-19 its edges disagreed: one served
+ * feed_start_date 20261219 and another still served 20261218. Cache-Control
+ * and `?_=` did not change the cache key (the edge answered TCP_HIT). The
+ * two publications share route ids and short names, but 215 directions were
+ * retimed (hop deltas from -8 to +13 minutes, not only ±1), route 13D dir 0
+ * changed one stop and its polyline, and the timetable dropped about 1,600
+ * trips. Comparing those fields across publications false-fails Gate A
+ * (`257 (257) dir 0 hops differ at 20: atlas=1 live=0`). A ±1 hop tolerance
+ * still fails on the larger retimes and on 13D. When every cache-bust attempt
+ * returns a different feed_start_date, route identity stays strict and the
+ * geometry, hops and timetable of the other publication are not treated as
+ * bugs in this one. A same-date mismatch still fails.
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createReadStream, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -23,6 +38,13 @@ import {
   gtfsMinutes,
   keepsExactGtfsShape,
 } from "../../scripts/ingest-gtfs.mjs";
+import {
+  cacheBustUrl,
+  cacheBypassCurlArgs,
+  parseResponseHeaders,
+  publicationSkew,
+  rtcAkamaiUrl,
+} from "../../scripts/gtfs-refresh.mjs";
 import type { Atlas, Timetable } from "./atlas/types";
 
 const SUPPORTED_CITIES = ["quebec", "montreal", "sherbrooke", "trois-rivieres"];
@@ -187,7 +209,18 @@ function round6(value: string): number {
   return Math.round(Number(value) * 1e6) / 1e6;
 }
 
-function curlTo(url: string, dest: string): void {
+type FetchedZip = {
+  etag: string;
+  lastModified: string;
+  xCache: string;
+};
+
+function curlTo(
+  url: string,
+  dest: string,
+  options: { cacheBust: boolean; bustToken: string; headerPath: string },
+): void {
+  const finalUrl = options.cacheBust ? cacheBustUrl(url, options.bustToken) : url;
   execFileSync(
     "curl",
     [
@@ -210,36 +243,93 @@ function curlTo(url: string, dest: string): void {
       "=https",
       "--max-filesize",
       String(MAX_ZIP_BYTES),
+      "-D",
+      options.headerPath,
+      ...(options.cacheBust ? cacheBypassCurlArgs() : []),
       "-o",
       dest,
-      url,
+      finalUrl,
     ],
     { stdio: ["ignore", "ignore", "pipe"] },
   );
 }
 
-async function withOfficialFeed(url: string, run: (dir: string) => Promise<void>): Promise<void> {
-  const dir = mkdtempSync(join(tmpdir(), "rive-traj-"));
-  const zip = join(dir, "feed.zip");
+function readFetched(headerPath: string): FetchedZip {
+  if (!existsSync(headerPath)) return { etag: "", lastModified: "", xCache: "" };
+  const parsed = parseResponseHeaders(readFileSync(headerPath, "utf8"));
+  return {
+    etag: parsed.etag || "",
+    lastModified: parsed.lastModified || "",
+    xCache: parsed.xCache || "",
+  };
+}
+
+async function feedStartOf(dir: string): Promise<string> {
+  let start = "";
+  await readCsv(join(dir, "feed_info.txt"), (row) => {
+    if (row.feed_start_date) start = row.feed_start_date;
+  });
+  return /^\d{8}$/.test(start) ? start : "";
+}
+
+/**
+ * Download the official zip. RTC is fetched up to three times with cache-bust
+ * headers and a fresh query token; the copy with the greatest feed_start_date
+ * is kept, and a copy whose date matches `expectedStart` stops the search.
+ * Other hosts keep the previous two-try failure retry and are not cache-busted
+ * (a stray query string 404s some agency URLs).
+ */
+async function withOfficialFeed(
+  url: string,
+  expectedStart: string,
+  run: (dir: string, fetched: FetchedZip) => Promise<void>,
+): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), "rive-traj-"));
+  const bestDir = join(root, "best");
   try {
+    const split = rtcAkamaiUrl(url);
+    const attempts = split ? 3 : 2;
+    let bestStart = "";
+    let bestFetched: FetchedZip = { etag: "", lastModified: "", xCache: "" };
+    let landed = false;
     let last: unknown;
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      const attemptDir = join(root, `attempt-${attempt}`);
+      mkdirSync(attemptDir);
+      const zip = join(attemptDir, "feed.zip");
+      const headerPath = join(attemptDir, "headers.txt");
       try {
-        curlTo(url, zip);
-        execFileSync("unzip", ["-o", "-q", zip, "-d", dir], { stdio: ["ignore", "ignore", "pipe"] });
-        if (!existsSync(join(dir, "routes.txt"))) throw new Error(`official GTFS has no routes.txt: ${url}`);
-        last = undefined;
-        break;
+        curlTo(url, zip, {
+          cacheBust: split,
+          bustToken: `${Date.now().toString(36)}${attempt}`,
+          headerPath,
+        });
+        execFileSync("unzip", ["-o", "-q", zip, "-d", attemptDir], { stdio: ["ignore", "ignore", "pipe"] });
+        rmSync(zip, { force: true });
+        if (!existsSync(join(attemptDir, "routes.txt"))) throw new Error(`official GTFS has no routes.txt: ${url}`);
+        const feedStart = await feedStartOf(attemptDir);
+        const fetched = readFetched(headerPath);
+        const matches = /^\d{8}$/.test(expectedStart) && feedStart === expectedStart;
+        const newer = /^\d{8}$/.test(feedStart) && (!bestStart || feedStart > bestStart);
+        if (!landed || matches || newer) {
+          rmSync(bestDir, { recursive: true, force: true });
+          renameSync(attemptDir, bestDir);
+          bestStart = feedStart;
+          bestFetched = fetched;
+          landed = true;
+        } else {
+          rmSync(attemptDir, { recursive: true, force: true });
+        }
+        if (!split || matches) break;
       } catch (error) {
         last = error;
-        rmSync(zip, { force: true });
+        rmSync(attemptDir, { recursive: true, force: true });
       }
     }
-    if (last) throw last;
-    rmSync(zip, { force: true });
-    await run(dir);
+    if (!landed) throw last instanceof Error ? last : new Error(`official GTFS download failed: ${url}`);
+    await run(bestDir, bestFetched);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 }
 
@@ -281,7 +371,10 @@ function minutesMatch(label: string, expected: Map<string, MinuteSet>, live: Map
 }
 
 async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable: Timetable, today: string): Promise<void> {
-  await withOfficialFeed(feed.url, async (dir) => {
+  // meta.updated is the primary feed's feed_start_date. RTC is Québec's primary
+  // and the only host whose edges serve two publications at once.
+  const expectedStart = feed.slug === region.feeds[0]?.slug && rtcAkamaiUrl(feed.url) ? atlas.meta.updated : "";
+  await withOfficialFeed(feed.url, expectedStart, async (dir, fetched) => {
     const feedInfo: CsvRow = {};
     await readCsv(join(dir, "feed_info.txt"), (row) => Object.assign(feedInfo, row));
 
@@ -315,6 +408,27 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
       liveRoutes.set(id, { shortName: row.route_short_name || row.route_id });
     });
     assert.ok(liveRoutes.size > 0, `${feed.agencyHint} published no routes`);
+
+    const skew = publicationSkew(feedStart, expectedStart);
+    if (skew) {
+      // Different publication. Route identity is stable across the 20261218 /
+      // 20261219 RTC split and a missing route is still a bug. Stop sequences,
+      // polylines, hops and timetable minutes are not: those moved with the
+      // publication (13D's stop and shape, hop deltas up to 13 minutes).
+      const atlasRoutes = atlas.routes.filter((route) => route.agencyId === feed.agencyHint);
+      assert.equal(atlasRoutes.length, liveRoutes.size, `${feed.agencyHint} route count`);
+      const atlasById = new Map(atlasRoutes.map((route) => [route.id, route]));
+      for (const [routeId, liveRoute] of liveRoutes) {
+        const stored = atlasById.get(routeId);
+        assert.ok(stored, `${feed.agencyHint} atlas missing route ${routeId}`);
+        assert.equal(stored.shortName, liveRoute.shortName, `${routeId} shortName`);
+        assert.equal(stored.agencyId, feed.agencyHint, `${routeId} agency`);
+      }
+      console.log(
+        `TRAJECTORY ${region.city} | ${feed.agencyHint} | live=${feedStart} atlas=${expectedStart} | routes=${liveRoutes.size} | etag=${fetched.etag || "-"} | last-modified=${fetched.lastModified || "-"} | x-cache=${fetched.xCache || "-"} | verdict=skew`,
+      );
+      return;
+    }
 
     const trips: TripRef[] = [];
     const shapeVotes = new Map<string, Map<string, number>>();
@@ -521,7 +635,7 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
     minutesMatch(`${region.city}/${feed.agencyHint}`, expectedMinutes, liveMinutes);
 
     console.log(
-      `TRAJECTORY ${region.city} | ${feed.agencyHint} | ${feedStart}..${coverageEnd} | routes=${liveRoutes.size} | stops=${atlasStops} | directions=${directions} | exact=${exactDirections} | verdict=match`,
+      `TRAJECTORY ${region.city} | ${feed.agencyHint} | ${feedStart}..${coverageEnd} | routes=${liveRoutes.size} | stops=${atlasStops} | directions=${directions} | exact=${exactDirections} | etag=${fetched.etag || "-"} | last-modified=${fetched.lastModified || "-"} | x-cache=${fetched.xCache || "-"} | verdict=match`,
     );
   });
 }
