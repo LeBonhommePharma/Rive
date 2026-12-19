@@ -33,13 +33,17 @@ import { assertCoverageIncludesToday, feedCoverageEnd } from "./gtfs-coverage.mj
 import { collapseLoneBusStations } from "./gtfs-stations.mjs";
 import {
   EXIT_FAILED,
+  StalePublicationError,
   buildIndexPayload,
   curlArgs,
   describeRefreshFailure,
   formatAge,
+  parseResponseHeaders,
   refreshFailureMessage,
+  rtcAkamaiUrl,
   runExitCode,
   staleFeedRecord,
+  stalePublication,
   summaryMarkdown,
 } from "./gtfs-refresh.mjs";
 
@@ -285,36 +289,83 @@ function extractArchive(zipPath, dir, slug) {
   }
 }
 
+/** feed_info.feed_start_date for an extracted archive, or "" when absent. */
+function readFeedStartDate(dir) {
+  const infoPath = join(dir, "feed_info.txt");
+  if (!existsSync(infoPath)) return "";
+  const start = readCsvSync(infoPath).rows[0]?.feed_start_date || "";
+  return /^\d{8}$/.test(start) ? start : "";
+}
+
 /**
  * Download to a side file and promote it over the last good archive only after
  * it has been validated and extracted. A failed or corrupt download therefore
  * never destroys the archive the fallback depends on.
+ *
+ * RTC's Akamai CDN can serve an older zip than the one already committed.
+ * Cache-bust headers and a query token are sent, and a feed_start_date older
+ * than `committedStart` is retried, then refused. Refusing leaves the
+ * committed atlas in place instead of publishing yesterday's schedules.
  */
-function fetchFresh(feed, zipPath, dir) {
-  const part = `${zipPath}.part`;
-  rmSync(part, { force: true });
-  try {
-    console.log(`Downloading ${feed.slug}…`);
-    execFileSync("curl", curlArgs(feedUrl(feed), part, MAX_ZIP_BYTES), { stdio: "inherit" });
-    try {
-      extractArchive(part, dir, feed.slug);
-    } catch (error) {
-      throw new Error(`downloaded archive rejected: ${refreshFailureMessage(error, ROOT)}`);
-    }
-    renameSync(part, zipPath);
-  } finally {
+function fetchFresh(feed, zipPath, dir, committedStart = "") {
+  const url = feedUrl(feed);
+  const bust = rtcAkamaiUrl(url);
+  const attempts = bust ? 3 : 1;
+  let lastError;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const part = `${zipPath}.part`;
+    const headerPath = `${part}.headers`;
     rmSync(part, { force: true });
+    rmSync(headerPath, { force: true });
+    try {
+      const token = `${Date.now().toString(36)}${attempt}`;
+      console.log(`Downloading ${feed.slug}…${bust ? ` (cache-bust ${attempt}/${attempts})` : ""}`);
+      execFileSync(
+        "curl",
+        curlArgs(url, part, MAX_ZIP_BYTES, bust ? { cacheBust: true, bustToken: token, headerPath } : {}),
+        { stdio: "inherit" },
+      );
+      let headers = { etag: "", lastModified: "", xCache: "" };
+      if (existsSync(headerPath)) headers = parseResponseHeaders(readFileSync(headerPath, "utf8"));
+      try {
+        extractArchive(part, dir, feed.slug);
+      } catch (error) {
+        throw new Error(`downloaded archive rejected: ${refreshFailureMessage(error, ROOT)}`);
+      }
+      const start = readFeedStartDate(dir);
+      console.log(
+        `  ${feed.slug}: feed_start_date=${start || "unknown"} etag=${headers.etag || "-"} last-modified=${headers.lastModified || "-"} x-cache=${headers.xCache || "-"}`,
+      );
+      if (bust && stalePublication(start, committedStart)) {
+        lastError = new StalePublicationError(start, committedStart);
+        console.log(`  !! ${feed.slug}: ${lastError.message}${attempt < attempts ? "; retrying" : ""}`);
+        continue;
+      }
+      renameSync(part, zipPath);
+      const fetchedAt = new Date().toISOString();
+      writeFileSync(
+        fetchedRecordPath(zipPath),
+        `${JSON.stringify({ url: feed.url, fetchedAt, feedStart: start, etag: headers.etag, lastModified: headers.lastModified })}\n`,
+      );
+      return fetchedAt;
+    } catch (error) {
+      lastError = error;
+      const retry = bust && attempt < attempts && !(error instanceof StalePublicationError);
+      console.log(`  !! ${feed.slug}: ${refreshFailureMessage(error, ROOT)}${retry ? "; retrying" : ""}`);
+      if (!retry) throw error;
+    } finally {
+      rmSync(part, { force: true });
+      rmSync(headerPath, { force: true });
+    }
   }
-  const fetchedAt = new Date().toISOString();
-  writeFileSync(fetchedRecordPath(zipPath), `${JSON.stringify({ url: feed.url, fetchedAt })}\n`);
-  return fetchedAt;
+  throw lastError ?? new Error(`download failed: ${feed.slug}`);
 }
 
 /**
  * Get usable data for one feed. Never throws: the outcome says what happened.
  * Returns { dir, status, fetchedAt, message } — see scripts/gtfs-refresh.mjs.
  */
-function acquireFeed(feed, force) {
+function acquireFeed(feed, force, options = {}) {
   mkdirSync(CACHE, { recursive: true });
   const zipPath = join(CACHE, feed.zip);
   const dir = join(CACHE, feed.slug);
@@ -332,12 +383,18 @@ function acquireFeed(feed, force) {
   if (force) console.log(`Refreshing ${feed.slug} from official zip…`);
   let fetchError;
   try {
-    return { dir, status: "fresh", fetchedAt: fetchFresh(feed, zipPath, dir) };
+    return { dir, status: "fresh", fetchedAt: fetchFresh(feed, zipPath, dir, options.committedStart || "") };
   } catch (error) {
     fetchError = error;
   }
 
   const message = refreshFailureMessage(fetchError, ROOT);
+  // A stale edge is not a usable fallback. Rebuilding from it, or from an
+  // older archive of the same publication, would commit a regression.
+  if (fetchError instanceof StalePublicationError) {
+    console.error(`  !! ${feed.slug}: ${message} — keeping the committed atlas.`);
+    return { dir, status: "failed", message };
+  }
   if (!existsSync(zipPath)) {
     console.error(`  !! ${feed.slug}: ${message} — and there is no last good archive to fall back to.`);
     return { dir, status: "failed", message };
@@ -896,8 +953,11 @@ function writeIndexFromDisk(outDir, regions, failures = []) {
  * previous atlas stays on disk untouched and the reason is returned.
  */
 async function ingestRegion(region, force, feedRows) {
-  const acquired = region.feeds.map((feed) => {
-    const outcome = acquireFeed(feed, force);
+  // meta.updated is the primary feed's feed_start_date. Only that feed is
+  // guarded; a secondary feed must not be compared to the primary's date.
+  const committedStart = readOnDiskMeta(join(OUT, region.city))?.updated || "";
+  const acquired = region.feeds.map((feed, index) => {
+    const outcome = acquireFeed(feed, force, { committedStart: index === 0 ? committedStart : "" });
     feedRows.push({ city: region.city, feed: feed.slug, agency: feed.agencyHint, url: feed.url, ...outcome, dir: undefined });
     return { feed, outcome };
   });

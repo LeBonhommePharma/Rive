@@ -8,14 +8,20 @@ import {
   EXIT_DEGRADED,
   EXIT_FAILED,
   EXIT_OK,
+  StalePublicationError,
   ageDays,
   buildIndexPayload,
+  cacheBustUrl,
   curlArgs,
   describeRefreshFailure,
   formatAge,
+  parseResponseHeaders,
+  publicationSkew,
   refreshFailureMessage,
+  rtcAkamaiUrl,
   runExitCode,
   staleFeedRecord,
+  stalePublication,
   summaryMarkdown,
 } from "./gtfs-refresh.mjs";
 
@@ -35,6 +41,62 @@ test("curl bounds the connect, retries every error class, and waits between atte
   assert.equal(flagValue(args, "--proto-redir"), "=https");
   assert.equal(flagValue(args, "-o"), "/tmp/out.zip.part");
   assert.equal(args.at(-1), "https://example.test/gtfs.zip");
+});
+
+test("RTC cache-bust sends no-cache headers and a query token without dropping the path", () => {
+  assert.equal(cacheBustUrl("https://cdn.rtcquebec.ca/a.zip", "abc"), "https://cdn.rtcquebec.ca/a.zip?_=abc");
+  assert.equal(cacheBustUrl("https://cdn.rtcquebec.ca/a.zip?x=1", "a b"), "https://cdn.rtcquebec.ca/a.zip?x=1&_=a%20b");
+  assert.equal(rtcAkamaiUrl("https://cdn.rtcquebec.ca/Site_Internet/DonneesOuvertes/googletransit.zip"), true);
+  assert.equal(rtcAkamaiUrl("https://www.stm.info/sites/default/files/gtfs/gtfs_stm.zip"), false);
+  assert.equal(rtcAkamaiUrl("not a url"), false);
+
+  const args = curlArgs("https://cdn.rtcquebec.ca/a.zip", "/tmp/out.zip.part", 99, {
+    cacheBust: true,
+    bustToken: "t1",
+    headerPath: "/tmp/h.txt",
+  });
+  assert.ok(args.includes("Cache-Control: no-cache"));
+  assert.ok(args.includes("Pragma: no-cache"));
+  assert.equal(flagValue(args, "-D"), "/tmp/h.txt");
+  assert.equal(flagValue(args, "--max-filesize"), "99");
+  assert.equal(args.at(-1), "https://cdn.rtcquebec.ca/a.zip?_=t1");
+  // The default download stays byte-compatible for every other agency.
+  const plain = curlArgs("https://example.test/gtfs.zip", "/tmp/out.zip.part", 99);
+  assert.equal(plain.at(-1), "https://example.test/gtfs.zip");
+  assert.ok(!plain.includes("Cache-Control: no-cache"));
+});
+
+test("an older RTC publication is refused and a different date is skew", () => {
+  assert.equal(stalePublication("20261218", "20261219"), true);
+  assert.equal(stalePublication("20261219", "20261219"), false);
+  assert.equal(stalePublication("20261220", "20261219"), false);
+  assert.equal(stalePublication("", "20261219"), false);
+  assert.equal(stalePublication("20261218", ""), false);
+  assert.equal(publicationSkew("20261218", "20261219"), true);
+  assert.equal(publicationSkew("20261220", "20261219"), true);
+  assert.equal(publicationSkew("20261219", "20261219"), false);
+  assert.equal(publicationSkew("not-a-date", "20261219"), false);
+  const error = new StalePublicationError("20261218", "20261219");
+  assert.equal(
+    refreshFailureMessage(error),
+    "stale CDN publication feed_start_date 20261218 is older than committed 20261219",
+  );
+});
+
+test("curl header dumps keep the last Last-Modified and ETag", () => {
+  const parsed = parseResponseHeaders(
+    [
+      "HTTP/2 200",
+      "etag: \"old\"",
+      "last-modified: Fri, 18 Dec 2026 00:33:08 GMT",
+      "x-cache: TCP_HIT from a2-17-209-228.deploy.akamaitechnologies.com (AkamaiGHost/22.7.2.2) (-)",
+      "",
+    ].join("\n"),
+  );
+  assert.equal(parsed.etag, "\"old\"");
+  assert.equal(parsed.lastModified, "Fri, 18 Dec 2026 00:33:08 GMT");
+  assert.match(parsed.xCache, /TCP_HIT/);
+  assert.equal(parsed.age, "");
 });
 
 test("curl failures are named by exit code, without paths or timestamps", () => {

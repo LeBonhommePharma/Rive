@@ -48,8 +48,87 @@ export const EXIT_DEGRADED = 3;
  *                        "Will retry in 30 seconds" lines.
  *
  * Worst case for a dead host: 6 attempts x 30 s + 5 x 30 s ≈ 5.5 min.
+ *
+ * cdn.rtcquebec.ca is Akamai. On 2026-12-19 the cache key ignored query
+ * strings and client Cache-Control, so one edge kept serving the 20261218 zip
+ * (TCP_HIT) while another had already served 20261219. cacheBust still sends
+ * no-cache headers and a `?_=` token: an edge that revalidates will reach the
+ * newer object, and a caller that still receives an older feed_start_date
+ * must not replace the committed atlas (see stalePublication).
  */
-export function curlArgs(url, outPath, maxBytes) {
+export const CACHE_BYPASS_HEADERS = ["Cache-Control: no-cache", "Pragma: no-cache"];
+
+export function cacheBypassCurlArgs() {
+  return CACHE_BYPASS_HEADERS.flatMap((value) => ["-H", value]);
+}
+
+/** Append a cache-busting query param without dropping an existing query. */
+export function cacheBustUrl(url, token) {
+  const value = String(token ?? "");
+  if (!value) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}_=${encodeURIComponent(value)}`;
+}
+
+/** True for the RTC open-data host whose Akamai edges disagree. */
+export function rtcAkamaiUrl(url) {
+  try {
+    return new URL(url).hostname === "cdn.rtcquebec.ca";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The downloaded publication is older than the one already committed.
+ * Equal or newer dates are adoptable. Unreadable dates are not treated as
+ * stale: the caller still validates the archive.
+ */
+export function stalePublication(downloadedStart, committedStart) {
+  if (!/^\d{8}$/.test(String(downloadedStart || ""))) return false;
+  if (!/^\d{8}$/.test(String(committedStart || ""))) return false;
+  return downloadedStart < committedStart;
+}
+
+/** Live feed_start_date and the atlas publication are both known and differ. */
+export function publicationSkew(liveStart, atlasStart) {
+  if (!/^\d{8}$/.test(String(liveStart || ""))) return false;
+  if (!/^\d{8}$/.test(String(atlasStart || ""))) return false;
+  return liveStart !== atlasStart;
+}
+
+export class StalePublicationError extends Error {
+  constructor(downloadedStart, committedStart) {
+    super(
+      `stale CDN publication feed_start_date ${downloadedStart} is older than committed ${committedStart}`,
+    );
+    this.name = "StalePublicationError";
+  }
+}
+
+/** Last occurrence of each header in a curl -D dump (redirects append). */
+export function parseResponseHeaders(text) {
+  const headers = {};
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const split = line.indexOf(":");
+    if (split <= 0) continue;
+    headers[line.slice(0, split).trim().toLowerCase()] = line.slice(split + 1).trim();
+  }
+  return {
+    etag: headers.etag || "",
+    lastModified: headers["last-modified"] || "",
+    xCache: headers["x-cache"] || "",
+    age: headers.age || "",
+  };
+}
+
+export function curlArgs(url, outPath, maxBytes, options = {}) {
+  const extra = [];
+  let finalUrl = url;
+  if (options.cacheBust) {
+    extra.push(...cacheBypassCurlArgs());
+    finalUrl = cacheBustUrl(url, options.bustToken || Date.now());
+  }
+  if (options.headerPath) extra.push("-D", options.headerPath);
   return [
     "-L",
     "--fail",
@@ -63,8 +142,9 @@ export function curlArgs(url, outPath, maxBytes) {
     "--max-filesize", String(maxBytes),
     "--proto", "=https",
     "--proto-redir", "=https",
+    ...extra,
     "-o", outPath,
-    url,
+    finalUrl,
   ];
 }
 
