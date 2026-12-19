@@ -9,14 +9,20 @@ name: Deploy /transit
 on:
   push:
     branches: [main]
-    # Only the published surface. Touching src/, ios/ or native/ does not
-    # change what /transit serves, so it does not need a publish.
+    # Published bytes, plus the files that decide what Gate A executes.
+    # Touching src/, ios/ or native/ does not change what /transit serves,
+    # so it does not need a publish. package.json and scripts/*.test.mjs are
+    # included so a change to the test command or the script-side suite still
+    # runs Gate A. Gate B stamps only the published surface, so a test-only
+    # push rebuilds the same artifact.
     paths:
       - "public/Transit/**"
       - "public/data/**"
       - "public/l10n/**"
       - "public/favicon.svg"
       - "scripts/publish-transit.mjs"
+      - "scripts/*.test.mjs"
+      - "package.json"
       - ".github/workflows/deploy.yml"
   workflow_dispatch:
 

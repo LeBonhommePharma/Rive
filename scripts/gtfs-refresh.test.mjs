@@ -1,6 +1,6 @@
-// Run with: node --test scripts/gtfs-refresh.test.mjs
-// Kept beside the ingest rather than in src/lib: it tests scripts/, and the
-// refresh workflow runs it before every ingest.
+// Part of `npm test`. The refresh workflow also runs this file on its own,
+// before every ingest: node --test scripts/gtfs-refresh.test.mjs
+// Kept beside the ingest rather than in src/lib: it tests scripts/.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
