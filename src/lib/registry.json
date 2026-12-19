@@ -59,7 +59,7 @@
         },
         {
           "agency": "RTL",
-          "url": "https://www.rtl-longueuil.qc.ca/transit/latestfeed/RTL.zip",
+          "url": "https://gtfs.rtl-longueuil.qc.ca/archive/2026/RTL_202610291532.zip",
           "attribution": "Horaires et parcours RTL Longueuil, données ouvertes.",
           "slug": "rtl",
           "zip": "rtl.zip",
