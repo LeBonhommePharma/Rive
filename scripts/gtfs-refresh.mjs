@@ -10,6 +10,11 @@
  *   fallback — the fetch failed, so the last good archive was used instead.
  *              The atlas is valid but may be out of date, and says so.
  *   failed   — the fetch failed and there was no last good archive.
+ *   stale-edge — the live CDN publication is strictly older than the atlas
+ *              already committed. Nothing is rewritten. This is not a failure:
+ *              the run stays green and index.json `refreshFailures` is not
+ *              touched. The skip is recorded on the refresh report (`staleEdges`)
+ *              and in the job log.
  *
  * A city is only rebuilt when every one of its feeds has usable data. One
  * `failed` feed leaves that city's previous atlas on disk untouched: a stale
@@ -79,21 +84,136 @@ export function rtcAkamaiUrl(url) {
 }
 
 /**
- * The downloaded publication is older than the one already committed.
- * Equal or newer dates are adoptable. Unreadable dates are not treated as
- * stale: the caller still validates the archive.
+ * A real calendar day in YYYYMMDD, or "" when the text is missing, not eight
+ * digits, or not a date (20260231, 20251301). Fixed-width YYYYMMDD then
+ * orders chronologically, including across a year boundary.
  */
-export function stalePublication(downloadedStart, committedStart) {
-  if (!/^\d{8}$/.test(String(downloadedStart || ""))) return false;
-  if (!/^\d{8}$/.test(String(committedStart || ""))) return false;
-  return downloadedStart < committedStart;
+export function canonicalPublicationDate(value) {
+  const text = String(value ?? "").trim();
+  const match = /^(\d{4})(\d{2})(\d{2})$/.exec(text);
+  if (!match) return "";
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return "";
+  return text;
 }
 
-/** Live feed_start_date and the atlas publication are both known and differ. */
+/**
+ * Directional comparison of a live feed_start_date against the committed atlas.
+ *
+ *   match         — same publication. Full validation.
+ *   stale-edge    — live is strictly older. The only case that may relax
+ *                   cross-publication geometry, hops and timetable checks.
+ *   atlas-behind  — live is strictly newer. Do not relax.
+ *   unreadable    — either side is missing or not a real YYYYMMDD. Do not relax.
+ */
+export function publicationVerdict(liveStart, atlasStart) {
+  const live = canonicalPublicationDate(liveStart);
+  const atlas = canonicalPublicationDate(atlasStart);
+  if (!live || !atlas) return "unreadable";
+  if (live === atlas) return "match";
+  if (live < atlas) return "stale-edge";
+  return "atlas-behind";
+}
+
+/**
+ * True only for a proven stale CDN edge (live strictly older, both dates real).
+ * A newer live feed and an unreadable date are not skew: callers must not
+ * treat a false result as permission to skip validation.
+ */
 export function publicationSkew(liveStart, atlasStart) {
-  if (!/^\d{8}$/.test(String(liveStart || ""))) return false;
-  if (!/^\d{8}$/.test(String(atlasStart || ""))) return false;
-  return liveStart !== atlasStart;
+  return publicationVerdict(liveStart, atlasStart) === "stale-edge";
+}
+
+/**
+ * What Gate A does with one feed.
+ *
+ * `rtcPrimary` is set only for the RTC Akamai feed. Every other agency
+ * (STLévis, STM, STL, RTL, STS, STTR) stays on strict full comparison no
+ * matter how the dates sit. For RTC:
+ *
+ *   strict       — dates match. Exact routes, sequences, polylines, hops,
+ *                  timetable minutes and service ids. Verdict `match`.
+ *   stale-edge   — live < atlas. Route count, route ids and short names still
+ *                  fail the run; cross-publication geometry, hops and timetable
+ *                  minutes are the other publication, not a bug in this one.
+ *   fail         — live > atlas, or a date is missing or not a real YYYYMMDD.
+ *                  Validation is not relaxed. The message names both dates.
+ */
+export function trajectoryPublicationDecision({ rtcPrimary, liveStart, atlasStart }) {
+  if (!rtcPrimary) return { mode: "strict", verdict: "match", relax: false, message: "" };
+  const verdict = publicationVerdict(liveStart, atlasStart);
+  const live = canonicalPublicationDate(liveStart);
+  const atlas = canonicalPublicationDate(atlasStart);
+  if (verdict === "match") return { mode: "strict", verdict: "match", relax: false, message: "", liveDate: live, atlasDate: atlas };
+  if (verdict === "stale-edge") {
+    return { mode: "stale-edge", verdict: "stale-edge", relax: true, message: "", liveDate: live, atlasDate: atlas };
+  }
+  if (verdict === "atlas-behind") {
+    return {
+      mode: "fail",
+      verdict: "atlas-behind",
+      relax: false,
+      liveDate: live,
+      atlasDate: atlas,
+      message:
+        `live RTC feed_start_date ${live} is newer than committed atlas ${atlas}; ` +
+        "the committed atlas is behind live RTC and ingest must refresh. " +
+        "Gate A will not relax geometry, hop, or timetable checks.",
+    };
+  }
+  const liveLabel = String(liveStart ?? "").trim() || "missing";
+  const atlasLabel = String(atlasStart ?? "").trim() || "missing";
+  return {
+    mode: "fail",
+    verdict: "unreadable",
+    relax: false,
+    message:
+      `RTC publication dates are missing or not a real YYYYMMDD (live=${liveLabel} atlas=${atlasLabel}); ` +
+      "refusing to relax Gate A.",
+  };
+}
+
+/**
+ * Whether a downloaded RTC zip may replace the committed atlas.
+ *
+ *   adopt             — live is equal or newer, or there is no committed date
+ *                       to protect. The caller still validates the archive.
+ *   skip-stale-edge   — live is a real date strictly older than the committed
+ *                       atlas. Do not write. Not a failure.
+ *   fail              — a committed date exists and the live date is missing
+ *                       or not a real YYYYMMDD. Do not write. This is a real
+ *                       failure: an undated zip must not be able to downgrade
+ *                       a dated atlas, and it must not exit 0 as a stale edge.
+ */
+export function rtcDownloadDisposition(liveStart, committedStart) {
+  const live = canonicalPublicationDate(liveStart);
+  const committed = canonicalPublicationDate(committedStart);
+  if (!committed) return { action: "adopt", liveDate: live, committedDate: "" };
+  if (!live) {
+    const liveLabel = String(liveStart ?? "").trim() || "missing";
+    return {
+      action: "fail",
+      liveDate: "",
+      committedDate: committed,
+      message:
+        `refusing to adopt RTC zip: live feed_start_date ${liveLabel} is not a real YYYYMMDD ` +
+        `and the committed atlas is ${committed}`,
+    };
+  }
+  if (live < committed) return { action: "skip-stale-edge", liveDate: live, committedDate: committed };
+  return { action: "adopt", liveDate: live, committedDate: committed };
+}
+
+/**
+ * The downloaded publication is older than the one already committed.
+ * Equal or newer dates are not stale. Unreadable dates are not a stale-edge
+ * no-op either: see rtcDownloadDisposition, which fails closed on them.
+ */
+export function stalePublication(downloadedStart, committedStart) {
+  return rtcDownloadDisposition(downloadedStart, committedStart).action === "skip-stale-edge";
 }
 
 export class StalePublicationError extends Error {
@@ -102,7 +222,27 @@ export class StalePublicationError extends Error {
       `stale CDN publication feed_start_date ${downloadedStart} is older than committed ${committedStart}`,
     );
     this.name = "StalePublicationError";
+    this.liveDate = String(downloadedStart || "");
+    this.committedDate = String(committedStart || "");
   }
+}
+
+/**
+ * A non-failure record for a stale CDN edge. No timestamp: a repeated skip
+ * stays byte-identical. This record is not a refreshFailures entry.
+ */
+export function describeStaleEdgeSkip(city, feed, liveDate, committedDate) {
+  const record = {
+    city: String(city || "unknown"),
+    liveDate: String(liveDate || ""),
+    committedDate: String(committedDate || ""),
+    message: `stale CDN edge skipped: live feed_start_date ${liveDate} < committed atlas ${committedDate}`,
+  };
+  if (feed && typeof feed === "object") {
+    if (feed.slug) record.feed = String(feed.slug);
+    if (feed.agencyHint) record.agency = String(feed.agencyHint);
+  }
+  return record;
 }
 
 /** Last occurrence of each header in a curl -D dump (redirects append). */
@@ -245,26 +385,73 @@ export function buildIndexPayload(builtAt, cities, failures = []) {
   };
 }
 
+function countStaleEdges(report, feeds) {
+  if (Number.isFinite(report.staleEdgeSkips)) return report.staleEdgeSkips;
+  if (Array.isArray(report.staleEdges)) return report.staleEdges.length;
+  return feeds.filter((row) => row && row.status === "stale-edge").length;
+}
+
 /**
  * Exit code for a finished run.
  *
- * Nothing built -> EXIT_FAILED. Anything short of every feed fresh (or
- * deliberately cached) -> EXIT_DEGRADED. The workflow commits whatever did
- * refresh BEFORE it acts on this code, so a red run still ships the healthy
- * cities — red here means "a human should look", not "nothing shipped".
+ * A stale CDN edge (live publication strictly older than the committed atlas)
+ * is not a failure: the run is EXIT_OK when every other feed succeeded, even
+ * if that city was not rewritten. A real feed failure or a real skipped city
+ * is EXIT_DEGRADED when something was still built, and EXIT_FAILED when
+ * nothing was built and there is no stale-edge explanation either. The
+ * workflow commits whatever did refresh BEFORE it acts on a degraded code, so
+ * a red run still ships the healthy cities.
  */
 export function runExitCode(report) {
-  if (!report || report.citiesBuilt === 0) return EXIT_FAILED;
-  const degraded = report.feeds.some((row) => row.status === "fallback" || row.status === "failed");
-  if (degraded || report.citiesSkipped > 0) return EXIT_DEGRADED;
+  if (!report || typeof report !== "object") return EXIT_FAILED;
+  const feeds = Array.isArray(report.feeds) ? report.feeds : [];
+  const cityFailures = Array.isArray(report.cityFailures) ? report.cityFailures.filter(Boolean) : [];
+  const skipped = Number.isFinite(report.citiesSkipped) ? report.citiesSkipped : cityFailures.length;
+  const staleSkips = countStaleEdges(report, feeds);
+  const realFeedFailure = feeds.some((row) => row && (row.status === "fallback" || row.status === "failed"));
+  const realCityFailure = skipped > 0 || cityFailures.length > 0;
+  const built = Number(report.citiesBuilt) || 0;
+  if (!realFeedFailure && !realCityFailure && (built > 0 || staleSkips > 0)) return EXIT_OK;
+  if (built === 0) return EXIT_FAILED;
+  if (realFeedFailure || realCityFailure) return EXIT_DEGRADED;
   return EXIT_OK;
+}
+
+/**
+ * The exit code, the index.json failure list, and the stale-edge notices for
+ * one finished run.
+ *
+ * `refreshFailures` is only real city failures. Stale-edge skips stay on
+ * `staleEdges` (the refresh report and the job log). They are not written
+ * into index.json, so a healthy newer atlas does not churn a commit.
+ */
+export function settleRefreshRun(report) {
+  const cityFailures = (Array.isArray(report?.cityFailures) ? report.cityFailures : []).filter(Boolean);
+  const staleEdges = (Array.isArray(report?.staleEdges) ? report.staleEdges : []).filter(Boolean);
+  const settled = {
+    citiesBuilt: Number(report?.citiesBuilt) || 0,
+    citiesSkipped: cityFailures.length,
+    staleEdgeSkips: staleEdges.length,
+    feeds: Array.isArray(report?.feeds) ? report.feeds : [],
+    cityFailures,
+    staleEdges,
+  };
+  return {
+    code: runExitCode(settled),
+    refreshFailures: cityFailures,
+    staleEdges,
+    report: settled,
+  };
 }
 
 /** Markdown for $GITHUB_STEP_SUMMARY. */
 export function summaryMarkdown(report, now = Date.now()) {
   const lines = [];
   const code = runExitCode(report);
-  if (code === EXIT_OK) {
+  const staleEdges = Array.isArray(report?.staleEdges) ? report.staleEdges : [];
+  if (code === EXIT_OK && staleEdges.length) {
+    lines.push("### GTFS refresh: healthy — stale CDN edge kept the newer atlas", "");
+  } else if (code === EXIT_OK) {
     lines.push("### GTFS refresh: all feeds fresh", "");
   } else if (code === EXIT_DEGRADED) {
     lines.push("### ⚠️ GTFS refresh: DEGRADED — not every feed is fresh", "");
@@ -274,18 +461,32 @@ export function summaryMarkdown(report, now = Date.now()) {
   lines.push("| City | Feed | Status | Data age | Detail |", "| --- | --- | --- | --- | --- |");
   for (const row of report.feeds) {
     const age = row.fetchedAt ? formatAge(row.fetchedAt, now) : "—";
-    const status = row.status === "fallback" ? "**FALLBACK (stale)**" : row.status === "failed" ? "**FAILED**" : row.status;
+    const status =
+      row.status === "fallback"
+        ? "**FALLBACK (stale)**"
+        : row.status === "failed"
+          ? "**FAILED**"
+          : row.status === "stale-edge"
+            ? "stale-edge (kept newer atlas)"
+            : row.status;
     lines.push(`| ${row.city} | ${row.feed} | ${status} | ${row.status === "fresh" ? "just fetched" : age} | ${row.message || ""} |`);
   }
   for (const row of report.cityFailures || []) {
     lines.push("", `- **${row.city}** kept its previous atlas: ${row.message}`);
+  }
+  for (const row of staleEdges) {
+    lines.push(
+      "",
+      `- **${row.city}** stale CDN edge skipped (not a failure): live ${row.liveDate} < committed ${row.committedDate}. The newer atlas was kept.`,
+    );
   }
   if (code === EXIT_DEGRADED) {
     lines.push(
       "",
       "Fallback feeds were rebuilt from their last good archive. Their city's",
       "`meta.staleFeeds` in `public/data/<city>/meta.json` and `index.json` records",
-      "when that archive was fetched. Skipped cities are listed in `refreshFailures`.",
+      "when that archive was fetched. Real skips are listed in `refreshFailures`.",
+      "A stale CDN edge is not one of those skips.",
       "Cities that refreshed normally were committed before this run was marked failed.",
     );
   }

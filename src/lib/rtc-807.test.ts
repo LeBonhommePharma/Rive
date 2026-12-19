@@ -18,7 +18,7 @@ import {
   cacheBustUrl,
   cacheBypassCurlArgs,
   parseResponseHeaders,
-  publicationSkew,
+  trajectoryPublicationDecision,
 } from "../../scripts/gtfs-refresh.mjs";
 import type { Atlas, Timetable } from "./atlas/types";
 import { decodePolyline } from "./geo";
@@ -351,10 +351,19 @@ describe("RTC route 807 live GTFS trajectories", () => {
 
         const route = atlas.routes.find((item) => item.shortName === "807" && item.agencyId === "RTC");
         assert.ok(route, "Québec atlas is missing RTC route 807");
-        const samePublication = !publicationSkew(feedInfo.feed_start_date || "", atlas.meta.updated);
-        if (!samePublication) {
+        const decision = trajectoryPublicationDecision({
+          rtcPrimary: true,
+          liveStart: feedInfo.feed_start_date || "",
+          atlasStart: atlas.meta.updated,
+        });
+        if (decision.mode === "fail") {
+          assert.fail(
+            `RTC 807: ${decision.message} etag=${fetched.etag || "-"} last-modified=${fetched.lastModified || "-"} x-cache=${fetched.xCache || "-"}`,
+          );
+        }
+        if (decision.mode === "stale-edge") {
           console.log(
-            `RTC 807 publication skew live=${feedInfo.feed_start_date} atlas=${atlas.meta.updated} etag=${fetched.etag || "-"} last-modified=${fetched.lastModified || "-"} x-cache=${fetched.xCache || "-"}`,
+            `RTC 807 stale-edge live=${decision.liveDate} atlas=${decision.atlasDate} etag=${fetched.etag || "-"} last-modified=${fetched.lastModified || "-"} x-cache=${fetched.xCache || "-"}`,
           );
         }
         assert.equal(route.dirs.length, patternList.length);
@@ -432,9 +441,10 @@ describe("RTC route 807 live GTFS trajectories", () => {
             const serviceId = atlas.services[index];
             assert.ok(serviceId, `timetable service index ${index} is not in the atlas`);
             // Service ids are not stable across RTC publications (the 20261219
-            // atlas and the 20261218 zip disagree). Only a same-date zip can
-            // convict a timetable service of not running.
-            if (samePublication && !runsOnOrAfter(serviceId) && datesByService.has(serviceId)) {
+            // atlas and the 20261218 zip disagree). Only a stale edge (live
+            // feed strictly older than the committed atlas) skips that check.
+            // A matching date, a newer live feed, or an unreadable date does not.
+            if (decision.mode !== "stale-edge" && !runsOnOrAfter(serviceId) && datesByService.has(serviceId)) {
               assert.fail(
                 `timetable service ${serviceId} at ${MARLY_QUAY_STOP_ID} is not a live 807 service on or after ${MARLY_RETURN_EFFECTIVE}`,
               );

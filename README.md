@@ -55,6 +55,10 @@ Schedules are the agencies' **planned** timetables. No agency endorses this proj
 The refresh runs every six hours. A feed that cannot be fetched is rebuilt from its
 last good archive and flagged in that city's `meta.staleFeeds`; a city with no usable
 archive keeps its previous atlas and is named in `index.json` `refreshFailures`.
+An RTC edge that serves a strictly older publication than the committed atlas is
+skipped instead: the newer atlas stays, `refreshFailures` does not gain an entry,
+and the job stays green. A live publication newer than the atlas is adopted. A
+missing or unreadable RTC date is a real failure, not that skip.
 
 What does hold, and is enforced in code:
 
@@ -130,7 +134,9 @@ RTL Longueuil answered 403 and one dead feed stopped every city from refreshing.
 `596ab17` downloads retry with bounded backoff, a failed feed falls back to its last
 good archive (`scripts/gtfs-refresh.mjs`), a city with no fallback keeps its previous
 atlas, and the workflow commits the healthy cities before failing the job red so a
-human looks. Exit codes: 0 all fresh, 3 degraded, 1 nothing written.
+human looks. Exit codes: 0 all fresh or a stale CDN edge whose committed atlas is
+already newer, 3 degraded, 1 nothing written. A stale-edge skip is not listed in
+`refreshFailures`.
 
 **`builtAt` under-reports freshness.** The "keep the index timestamp stable" step in
 `update-gtfs.yml` compares only index-level metadata, excluding `builtAt`. Commit
