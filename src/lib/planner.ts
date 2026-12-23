@@ -97,11 +97,14 @@ export function connectorWalk(
   alight: AtlasStop,
   board: AtlasStop | undefined,
   waitMinutes: number,
+  /** The agency's declared minimum for this pair, where `transfers.txt` gives one. */
+  minConnect = 2,
 ): Extract<TripLeg, { kind: "walk" }> {
   const dest = board ?? alight;
   const same = !board || board.id === alight.id;
   const meters = same ? 80 : Math.round(haversineMeters(alight, dest));
-  const minutes = same ? Math.max(2, waitMinutes) : Math.max(2, walkMinutes(meters));
+  const floor = Math.max(2, minConnect);
+  const minutes = same ? Math.max(floor, waitMinutes) : Math.max(floor, walkMinutes(meters));
   return {
     kind: "walk",
     minutes,
@@ -109,6 +112,44 @@ export function connectorWalk(
     from: placeFromStop(alight),
     to: placeFromStop(dest),
   };
+}
+
+/**
+ * `transfers.txt` is parsed by the ingest and shipped in `atlas.transfers`
+ * (745 rows for Québec, 361 for Sherbrooke at ccbb91e) and no planner has ever
+ * read it. The connection below was a flat 2 minutes, so a pair the agency
+ * declares as needing 7 minutes got a 2-minute plan the rider cannot make, and
+ * a pair the agency marks `transfer_type=3` (transfer not possible) was still
+ * offered.
+ */
+type TransferRules = {
+  /** `${from}|${to}` -> whole minutes the agency requires between the two. */
+  minMinutes: Map<string, number>;
+  /** `${from}|${to}` pairs the agency says cannot be used at all. */
+  forbidden: Set<string>;
+};
+
+function transferRules(atlas: Atlas): TransferRules {
+  const minMinutes = new Map<string, number>();
+  const forbidden = new Set<string>();
+  for (const row of atlas.transfers ?? []) {
+    if (!row || typeof row.from !== "string" || typeof row.to !== "string") continue;
+    const key = `${row.from}|${row.to}`;
+    if (row.type === 3) forbidden.add(key);
+    if (Number.isFinite(row.sec) && row.sec > 0) {
+      // Round up: 90 s is two minutes of a rider's day, not one.
+      const minutes = Math.ceil(row.sec / 60);
+      minMinutes.set(key, Math.max(minMinutes.get(key) ?? 0, minutes));
+    }
+  }
+  return { minMinutes, forbidden };
+}
+
+/** Every id pair that could describe this connection, parents and children included. */
+function transferKeys(alight: AtlasStop, board: AtlasStop): string[] {
+  const keys: string[] = [];
+  for (const a of lookupStopIds(alight)) for (const b of lookupStopIds(board)) keys.push(`${a}|${b}`);
+  return keys;
 }
 
 function hopSum(hops: number[], from: number, to: number): number {
@@ -210,6 +251,7 @@ export function planTrip(
   if (!atlas || !timetable || !isFinitePoint(from) || !isFinitePoint(to) || !Number.isFinite(now)) return [];
   const routes = routeById(atlas);
   const stops = stopById(atlas);
+  const rules = transferRules(atlas);
   const rapidStops = atlas.stops.filter((stop) => {
     if (stop.kind === 1) return true;
     return stop.routes.some((id) => routes.get(id)?.type === 1 || routes.get(id)?.type === 2);
@@ -456,6 +498,14 @@ export function planTrip(
               const w1 = walk1 > 40 ? walkMinutes(walk1) : 0;
               // Same as the direct case: the first leg must leave at or after the
               // minute the rider can reach the stop, not at or after `now`.
+              const boardStop = bestT.walkTo ?? bestT.stop;
+              const keys = transferKeys(bestT.stop, boardStop);
+              if (keys.some((key) => rules.forbidden.has(key))) continue;
+              // The agency's own minimum, where it declares one; 2 min otherwise.
+              const minConnect = Math.max(
+                2,
+                ...keys.map((key) => rules.minMinutes.get(key) ?? 0),
+              );
               const nextA = nextDeparture(
                 timetable,
                 origin,
@@ -472,17 +522,17 @@ export function planTrip(
               const arriveA = boardA + rideA;
               const nextB = nextDeparture(
                 timetable,
-                bestT.walkTo ?? bestT.stop,
+                boardStop,
                 routeB.id,
                 dirB.id,
-                arriveA + 2,
+                arriveA + minConnect,
                 active,
                 undefined,
                 carriedOver,
               );
               if (!nextB) continue;
               const rideB = hopSum(dirB.hops, bestT.jT, jB);
-              const boardB = Math.max(arriveA + 2, nextB.depart);
+              const boardB = Math.max(arriveA + minConnect, nextB.depart);
               const arriveB = boardB + rideB;
               const walk2 = haversineMeters(dest, to);
               const w2 = walk2 > 40 ? walkMinutes(walk2) : 0;
@@ -491,7 +541,7 @@ export function planTrip(
               const tPlace = placeFromStop(bestT.stop);
               const boardPlace = placeFromStop(bestT.walkTo ?? bestT.stop);
               const dPlace = placeFromStop(dest);
-              const gap = connectorWalk(bestT.stop, bestT.walkTo, boardB - arriveA);
+              const gap = connectorWalk(bestT.stop, bestT.walkTo, boardB - arriveA, minConnect);
               const legs: TripLeg[] = [];
               if (w1 > 0) {
                 legs.push({
