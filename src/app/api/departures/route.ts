@@ -2,7 +2,7 @@ import { isCityId, loadAtlas, loadTimetable } from "@/lib/atlas/store";
 import { allowRateLimit, MAX_QUERY_TEXT_LENGTH, parseClock, requestRateLimitKey } from "@/lib/http";
 import { departuresAtStop } from "@/lib/planner";
 import { firstStopFromQuery } from "@/lib/search";
-import { activeServiceIndexes } from "@/lib/services";
+import { activeServiceIndexes, previousServiceIndexes } from "@/lib/services";
 import { minutesOfDay, montrealNow } from "@/lib/time";
 
 export const runtime = "nodejs";
@@ -41,6 +41,8 @@ export async function GET(request: Request) {
     stop,
     minutesOfDay(at),
     activeServiceIndexes(atlas, at),
+    undefined,
+    previousServiceIndexes(atlas, at),
   );
   return Response.json({
     stop,
