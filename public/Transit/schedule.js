@@ -195,10 +195,16 @@ export function clockOn(net, at) {
 
 /** @typedef {{ now: number, origin?: number, passes: Array<{ day: number, shift: number, services: Set<number> }>, day: number }} Clock */
 
-/** What a clock on the wall shows at `minutes` of today's service day, 0 to 1439. @param {Clock} clock */
+/**
+ * `minutes`, moved by the hour on the nights the clocks change, so that its
+ * remainder by 1440 is what a clock on the wall shows then.
+ * @param {Clock} clock
+ * @param {number} minutes
+ */
 export function wallMinutes(clock, minutes) {
-  if (clock.origin === undefined) return ((minutes % DAY) + DAY) % DAY;
-  return civilTime(clock.origin + minutes * MINUTE_MS).minutes;
+  if (clock.origin === undefined) return minutes;
+  const off = civilTime(clock.origin + minutes * MINUTE_MS).minutes - (((minutes % DAY) + DAY) % DAY);
+  return minutes + off - DAY * Math.round(off / DAY);
 }
 
 /* ------------------------------------------------------------------ board */

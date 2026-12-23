@@ -47,6 +47,10 @@ export type AgencyMeta = {
   attribution: string;
   licenseUrl: string;
   sourceUrl: string;
+  /** First and last day this agency's file covers, YYYYMMDD. */
+  start?: string;
+  end?: string;
+  modified?: string | null;
 };
 
 export type CalendarService = {
@@ -82,6 +86,8 @@ export type CityMeta = {
   start: string;
   end: string;
   version: string;
+  /** Ties atlas.json to the trips.json written with it. */
+  build?: string;
   attribution: string;
   licenseUrl: string;
   sourceUrl: string;
@@ -162,7 +168,10 @@ export type TripLeg =
       depart: number;
       arrive: number;
       stopIds: string[];
+      /** The drawn line of the whole direction, encoded. */
       line: string;
+      /** The part of it this ride covers, [lon, lat]. */
+      path?: number[][];
     };
 
 export type Itinerary = {

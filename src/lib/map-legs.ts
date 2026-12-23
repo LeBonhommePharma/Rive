@@ -37,8 +37,9 @@ export function itineraryCollection(itinerary: Itinerary | null): GeoJSON.Featur
       return;
     }
     const full = decodePolyline(leg.line);
-    const coords =
-      full.length > 1
+    const coords = leg.path?.length
+      ? leg.path
+      : full.length > 1
         ? lineSlice(full, { lon: from[0], lat: from[1] }, { lon: to[0], lat: to[1] })
         : [from, to];
     features.push({

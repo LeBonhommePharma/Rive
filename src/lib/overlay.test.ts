@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
 import { escapeHtml } from "./escape";
-import { planTrip } from "./planner";
+import { planTrip } from "./schedule-testkit";
 import { cityForPoint, firstStopFromQuery, placeFromStop, searchAtlas } from "./search";
 import { parseClock24 } from "./time";
 import type { Atlas, Timetable } from "./atlas/types";

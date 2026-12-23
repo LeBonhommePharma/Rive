@@ -1,9 +1,10 @@
-import { isCityId, loadAtlas, loadTimetable } from "@/lib/atlas/store";
+import { clockOn } from "../../../../public/Transit/schedule.js";
+import { isCityId, loadNetwork } from "@/lib/atlas/store";
+import type { AtlasStop } from "@/lib/atlas/types";
 import { allowRateLimit, MAX_QUERY_TEXT_LENGTH, parseClock, requestRateLimitKey } from "@/lib/http";
 import { departuresAtStop } from "@/lib/planner";
 import { firstStopFromQuery } from "@/lib/search";
-import { activeServiceIndexes, followingServiceIndexes, previousServiceIndexes } from "@/lib/services";
-import { minutesOfDay, montrealNow } from "@/lib/time";
+import { montrealNow } from "@/lib/time";
 
 export const runtime = "nodejs";
 
@@ -28,27 +29,17 @@ export async function GET(request: Request) {
   if (!at) {
     return Response.json({ error: "Horloge invalide." }, { status: 400 });
   }
-  const [atlas, timetable] = await Promise.all([loadAtlas(city), loadTimetable(city)]);
-  const stop = stopId
-    ? atlas.stops.find((s) => s.id === stopId)
-    : firstStopFromQuery(atlas, query);
+  const net = await loadNetwork(city);
+  const { stops } = net.atlas;
+  const stop = stopId ? stops.find((s: AtlasStop) => s.id === stopId) : firstStopFromQuery(net.atlas, query);
   if (!stop) {
     return Response.json({ error: "Arrêt introuvable." }, { status: 404 });
   }
-  const departures = departuresAtStop(
-    atlas,
-    timetable,
-    stop,
-    minutesOfDay(at),
-    activeServiceIndexes(atlas, at),
-    undefined,
-    previousServiceIndexes(atlas, at),
-    followingServiceIndexes(atlas, at),
-  );
+  const clock = clockOn(net, at);
   return Response.json({
     stop,
     at: at.toISOString(),
-    now: minutesOfDay(at),
-    departures,
+    now: clock.now,
+    departures: departuresAtStop(net, stop, clock),
   });
 }

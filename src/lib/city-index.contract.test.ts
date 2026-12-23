@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { Atlas, AtlasStop, Timetable } from "./atlas/types";
-import { departuresAtStop } from "./planner";
+import { departuresAtStop } from "./schedule-testkit";
 import { activeServiceIndexes, daysUntilService, followingServiceIndexes } from "./services";
 import { minutesOfDay } from "./time";
 

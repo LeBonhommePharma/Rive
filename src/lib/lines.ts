@@ -1,8 +1,9 @@
-import type { Atlas, AtlasStop, Timetable } from "./atlas/types";
-import { formatClock } from "./time";
-import { departuresAtStop, lookupStopIds } from "./planner";
-import { fold, isFinitePoint, nearbyStops } from "./search";
+import type { Clock, Network } from "../../public/Transit/schedule.js";
+import type { Atlas, AtlasRoute, AtlasStop } from "./atlas/types";
+import { departuresAtStop, type Departure } from "./planner";
 import { mergeStopsWithDetours, type Detour } from "./realtime";
+import { fold, isFinitePoint, nearbyStops } from "./search";
+import { formatClock } from "./time";
 
 export type NearbyLine = {
   routeId: string;
@@ -30,6 +31,9 @@ export type LineDue = {
   clocks: string[];
 };
 
+/** What a rider calls a line. An agency may file each variant, and each season, under an id of its own. */
+const lineOf = (route: Pick<AtlasRoute, "agencyId" | "shortName">) => `${route.agencyId}|${route.shortName}`;
+
 export function nearbyLines(
   atlas: Atlas,
   here: { lon: number; lat: number },
@@ -41,25 +45,20 @@ export function nearbyLines(
   const stops = (detours.length ? mergeStopsWithDetours(atlas.stops, detours) : atlas.stops) as typeof atlas.stops;
   const near = nearbyStops(stops, here, radiusM, 24);
   if (near.length === 0) return [];
-  const destRouteIds = new Set<string>();
-  if (dest && isFinitePoint(dest)) {
-    for (const stop of nearbyStops(atlas.stops, dest, 900, 16)) {
-      for (const id of stop.routes) destRouteIds.add(id);
-    }
-  }
   const routes = new Map(atlas.routes.map((route) => [route.id, route]));
+  const linesOf = (stop: AtlasStop) => stop.routes.flatMap((id) => routes.get(id) ?? []).map(lineOf);
+  const destLines = new Set(
+    dest && isFinitePoint(dest) ? nearbyStops(atlas.stops, dest, 900, 16).flatMap(linesOf) : [],
+  );
   const best = new Map<string, NearbyLine>();
   for (const stop of near) {
     for (const routeId of stop.routes) {
       const route = routes.get(routeId);
       if (!route || !route.shortName) continue;
-      const towardDest = destRouteIds.has(routeId);
-      const prev = best.get(routeId);
-      if (prev && prev.meters <= stop.meters) {
-        if (towardDest && !prev.towardDest) prev.towardDest = true;
-        continue;
-      }
-      best.set(routeId, {
+      const line = lineOf(route);
+      const prev = best.get(line);
+      if (prev && prev.meters <= stop.meters) continue;
+      best.set(line, {
         routeId: route.id,
         shortName: route.shortName,
         color: route.color,
@@ -68,7 +67,7 @@ export function nearbyLines(
         type: route.type,
         meters: stop.meters,
         stopId: stop.id,
-        towardDest,
+        towardDest: destLines.has(line),
       });
     }
   }
@@ -82,50 +81,44 @@ export function nearbyLines(
   });
 }
 
+function dueRow(row: Departure, stop: AtlasStop & { meters: number }): LineDue {
+  return {
+    routeId: row.routeId,
+    shortName: row.shortName,
+    color: row.color,
+    textColor: row.textColor,
+    stopId: stop.id,
+    stopName: stop.name,
+    meters: stop.meters,
+    headsign: row.headsign,
+    depart: row.depart,
+    wait: row.wait,
+    clocks: row.times.map((minute) => formatClock(minute)),
+  };
+}
+
 export function nextDueOnLine(
-  atlas: Atlas,
-  timetable: Timetable,
+  net: Network,
   here: { lon: number; lat: number },
   routeId: string,
-  now: number,
-  active: Set<number>,
+  clock: Clock,
   limit = 12,
   detours: Detour[] = [],
-  carriedOver?: Set<number>,
-  following?: Set<number>,
 ): LineDue[] {
-  if (!isFinitePoint(here) || !routeId) return [];
-  const route = atlas.routes.find((item) => item.id === routeId);
-  if (!route) return [];
-  const stops = (detours.length ? mergeStopsWithDetours(atlas.stops, detours) : atlas.stops) as typeof atlas.stops;
-  const near = nearbyStops(stops, here, 700, 16)
-    .filter((stop) => stop.routes.includes(routeId))
-    .sort((a, b) => {
-      const ta = (a as { temporary?: boolean }).temporary ? 0 : 1;
-      const tb = (b as { temporary?: boolean }).temporary ? 0 : 1;
-      return ta - tb || a.meters - b.meters;
-    });
-  const rows: LineDue[] = [];
-  for (const stop of near) {
-    const pass = departuresAtStop(atlas, timetable, stop, now, active, 16, carriedOver, following).filter(
-      (row) => row.routeId === routeId,
+  const route = net.routes.get(routeId);
+  if (!isFinitePoint(here) || !route) return [];
+  const line = lineOf(route);
+  const serves = (stop: AtlasStop) =>
+    stop.routes.some((id) => id === routeId || lineOf(net.routes.get(id) ?? { agencyId: "", shortName: "" }) === line);
+  const all: AtlasStop[] = net.atlas.stops;
+  const stops = detours.length ? (mergeStopsWithDetours(all, detours) as AtlasStop[]) : all;
+  const rows = nearbyStops(stops, here, 700, 16)
+    .filter(serves)
+    .flatMap((stop) =>
+      departuresAtStop(net, stop, clock)
+        .filter((row) => lineOf({ agencyId: row.agencyId ?? "", shortName: row.shortName }) === line)
+        .map((row) => ({ ...dueRow(row, stop), routeId })),
     );
-    for (const row of pass) {
-      rows.push({
-        routeId: route.id,
-        shortName: route.shortName,
-        color: route.color,
-        textColor: route.textColor,
-        stopId: stop.id,
-        stopName: stop.name,
-        meters: stop.meters,
-        headsign: row.headsign,
-        depart: row.depart,
-        wait: row.depart - now,
-        clocks: row.times.map((t) => formatClock(t)),
-      });
-    }
-  }
   return collapseDueByDirection(rows, limit);
 }
 
@@ -145,22 +138,11 @@ export function collapseDueByDirection(rows: LineDue[], limit = 12): LineDue[] {
   return unique;
 }
 
-/** Every official line that serves this pole, including parent/child ids. */
-export function linesAtStop(atlas: Atlas, stop: AtlasStop, timetable?: Timetable | null): NearbyLine[] {
+/** Every official line that serves this stop, its platforms included. */
+export function linesAtStop(atlas: Atlas, stop: AtlasStop): NearbyLine[] {
   const routes = new Map(atlas.routes.map((route) => [route.id, route]));
-  const ids = new Set(stop.routes);
-  if (timetable) {
-    for (const stopId of lookupStopIds(stop)) {
-      for (const entry of timetable[stopId] || []) ids.add(entry.r);
-    }
-  }
-  if (stop.children) {
-    const byId = new Map(atlas.stops.map((item) => [item.id, item]));
-    for (const childId of stop.children) {
-      const child = byId.get(childId);
-      if (child) for (const routeId of child.routes) ids.add(routeId);
-    }
-  }
+  const children = new Set(stop.children);
+  const ids = new Set([stop, ...atlas.stops.filter((item) => children.has(item.id))].flatMap((item) => item.routes));
   const out: NearbyLine[] = [];
   for (const routeId of ids) {
     const route = routes.get(routeId);
@@ -194,50 +176,28 @@ export type NearbyBoard = {
 
 /** Nearby chips plus next due per direction, from this point — not from GPS-elsewhere. */
 export function nearbyBoard(
-  atlas: Atlas,
-  timetable: Timetable,
+  net: Network,
   here: { lon: number; lat: number },
-  now: number,
-  active: Set<number>,
+  clock: Clock,
   dest?: { lon: number; lat: number } | null,
   limit = 16,
-  carriedOver?: Set<number>,
-  following?: Set<number>,
 ): NearbyBoard {
   if (!isFinitePoint(here)) return { lines: [], due: [], stop: null };
-  const lines = nearbyLines(atlas, here, dest);
+  const { atlas } = net;
   const near = nearbyStops(atlas.stops, here, 700, 16);
   const best = new Map<string, LineDue>();
   for (const stop of near) {
-    const pass = departuresAtStop(atlas, timetable, stop, now, active, 32, carriedOver, following);
-    for (const row of pass) {
-      const key = `${row.routeId}|${fold(row.headsign)}`;
-      const candidate: LineDue = {
-        routeId: row.routeId,
-        shortName: row.shortName,
-        color: row.color,
-        textColor: row.textColor,
-        stopId: stop.id,
-        stopName: stop.name,
-        meters: stop.meters,
-        headsign: row.headsign,
-        depart: row.depart,
-        wait: row.depart - now,
-        clocks: row.times.map((t) => formatClock(t)),
-      };
+    for (const row of departuresAtStop(net, stop, clock)) {
+      const key = `${lineOf({ agencyId: row.agencyId ?? "", shortName: row.shortName })}|${fold(row.headsign)}`;
       const prev = best.get(key);
-      if (
-        !prev ||
-        candidate.depart < prev.depart ||
-        (candidate.depart === prev.depart && candidate.meters < prev.meters)
-      ) {
-        best.set(key, candidate);
+      if (!prev || row.depart < prev.depart || (row.depart === prev.depart && stop.meters < prev.meters)) {
+        best.set(key, dueRow(row, stop));
       }
     }
   }
   const cap = Math.min(32, Math.max(1, Math.floor(Number.isFinite(limit) ? limit : 16)));
   const due = [...best.values()].sort((a, b) => a.depart - b.depart || a.meters - b.meters).slice(0, cap);
-  return { lines, due, stop: near[0] ?? null };
+  return { lines: nearbyLines(atlas, here, dest), due, stop: near[0] ?? null };
 }
 
 export function lineByShortNameOrColor(

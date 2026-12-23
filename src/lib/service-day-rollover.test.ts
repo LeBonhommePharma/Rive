@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Atlas, Timetable } from "./atlas/types";
-import { departuresAtStop } from "./planner";
+import { departuresAtStop } from "./schedule-testkit";
 import { activeServiceIndexes } from "./services";
 import { minutesOfDay } from "./time";
 

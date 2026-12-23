@@ -5,6 +5,15 @@ const MS_DAY = 86_400_000;
 /** 17:00 UTC is inside the civil day in Montréal year-round (noon EST, 13:00 EDT). */
 const MIDDAY_UTC_MS = 17 * 3_600_000;
 
+/*
+ * calendar.txt and calendar_dates.txt, read straight off the atlas.
+ *
+ * Riders and the API do not come through here: the ingest works out each
+ * service's days once and ships them in trips.json (public/Transit/schedule.js
+ * reads them). This second reading of the same two files is what the tests hold
+ * that answer against, and what src/lib/clock.ts picks its test days from.
+ */
+
 /** Only the calendar half of the atlas is read, so a calendar-only slice is enough. */
 export function activeServiceIndexes(
   atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
@@ -29,10 +38,6 @@ export function activeServiceIndexes(
     if (row.type === 1) active.add(idx);
     if (row.type === 2) active.delete(idx);
   }
-
-  const daily = `${stamp}daily`;
-  const dailyIdx = byName.get(daily);
-  if (dailyIdx != null) active.add(dailyIdx);
 
   return active;
 }

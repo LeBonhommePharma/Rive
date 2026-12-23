@@ -1,4 +1,5 @@
-import type { Itinerary, Place, Timetable, TripLeg, Atlas } from "./atlas/types";
+import type { Clock, Network } from "../../public/Transit/schedule.js";
+import type { Itinerary, Place, TripLeg } from "./atlas/types";
 import type { BikeStation } from "./bikeshare";
 import { bikeMinutes } from "./bikeshare";
 import { walkMinutes } from "./geo";
@@ -179,16 +180,11 @@ export function annotateTimeGaps<T extends { minutes: number }>(options: T[]): A
 }
 
 export function planTrajectories(
-  atlas: Atlas,
-  timetable: Timetable,
+  net: Network,
   from: Place,
   to: Place,
-  now: number,
-  active: Set<number>,
+  clock: Clock,
   bikes: BikeStation[] = [],
-  carriedOver?: Set<number>,
-  following?: Set<number>,
 ): Array<TrajectoryOption & { gap: number }> {
-  const itineraries = planTrip(atlas, timetable, from, to, now, active, bikes, carriedOver, following);
-  return annotateTimeGaps(rankByDoorToDoor(trajectoryChoices(itineraries)));
+  return annotateTimeGaps(rankByDoorToDoor(trajectoryChoices(planTrip(net, from, to, clock, bikes))));
 }
