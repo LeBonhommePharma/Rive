@@ -209,7 +209,7 @@ private final class JourneySearch {
     var changes: [OrderedTable<Change>] = []
     var found: [Found] = []
 
-    for _ in 0..<TransitSchedule.mostRides {
+    for round in 1...TransitSchedule.mostRides {
       if Task.isCancelled { return [] }
       // Each pattern to look along, from the first of its stops where the rider can be.
       var queue = OrderedTable<Int>()
@@ -249,6 +249,8 @@ private final class JourneySearch {
       }
       rides.append(ride)
       if let end { found.append(trace(rides, changes, to: end.stop, arrive: end.arrive)) }
+      // Nobody changes after the last ride they may take.
+      if round == TransitSchedule.mostRides { break }
 
       var next = OrderedTable<Int>()
       var change = OrderedTable<Change>()
