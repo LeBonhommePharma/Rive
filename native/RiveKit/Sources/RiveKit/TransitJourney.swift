@@ -40,10 +40,8 @@ public struct TransitJourney: Identifiable, Hashable, Sendable {
 }
 
 extension TransitSchedule {
-  /// Twenty minutes on foot, to the first stop or from the last.
-  private static let accessMeters = 1500.0
-  /// Between two stops on the way.
-  fileprivate static let changeMeters = 800.0
+  /// Twenty minutes on foot in one go: to the first stop, between two rides, or from the last.
+  fileprivate static let mostMeters = 1500.0
   fileprivate static let mostRides = 3
 
   /// Ways to go by bus, metro or ferry, soonest arrival first.
@@ -80,7 +78,7 @@ extension TransitSchedule {
   /// The way there on foot alone, when it is short enough to be one.
   public func walk(from origin: TransitStop, to destination: TransitStop) -> TransitWalk? {
     let meters = origin.distance(latitude: destination.lat, longitude: destination.lon)
-    guard meters <= Self.accessMeters else { return nil }
+    guard meters <= Self.mostMeters else { return nil }
     return TransitWalk(from: origin, to: destination, meters: Int(meters.rounded()), minutes: minutesOnFoot(meters))
   }
 
@@ -98,7 +96,7 @@ extension TransitSchedule {
   /// The places within reach on foot, in metres. At the stop itself there is no walk.
   fileprivate func onFoot(from stop: TransitStop) -> OrderedTable<Double> {
     var reach = OrderedTable<Double>()
-    for (place, meters) in grid.near(stop, within: Self.accessMeters) { reach[place] = meters }
+    for (place, meters) in grid.near(stop, within: Self.mostMeters) { reach[place] = meters }
     for place in numbers(of: stop) { reach[place] = 0 }
     return reach
   }
@@ -178,17 +176,16 @@ private final class JourneySearch {
     private var rest: Double { changes.reduce(minutesOnFoot(egress) > 0 ? egress : 0) { $0 + $1.meters } }
   }
 
-  /// The trips of a pattern on the road or still to come, by the minute they set out.
-  private struct Lineup {
-    let starts: [Int]
-    let runs: [Int]
+  private struct Trip {
+    let start: Int
+    let run: Int
   }
 
   let clock: TransitSchedule.Clock
   private let schedule: TransitSchedule
   private let access: OrderedTable<Double>
   private let egress: OrderedTable<Double>
-  private var knownLineups: [Int: Lineup] = [:]
+  private var knownLineups: [Int: [[Trip]]] = [:]
   private var knownChanges: [Int: [Change]] = [:]
 
   init(_ schedule: TransitSchedule, from origin: TransitStop, to destination: TransitStop, at clock: TransitSchedule.Clock) {
@@ -223,24 +220,30 @@ private final class JourneySearch {
       var end: (stop: Int, arrive: Int)?
       for number in queue.keys where !banned.contains(schedule.line(of: number)) {
         let pattern = schedule.patterns[number]
-        var trip: (start: Int, run: Int, board: Int)?
-        for position in queue[number]!..<pattern.stops.count {
-          let stop = pattern.stops[position]
-          if let trip, pattern.canAlight(at: position) {
-            let minute = trip.start + pattern.runs[trip.run].arrive[position]
-            if minute < bestArrive[stop], minute < bestEnd {
-              bestArrive[stop] = minute
-              ride[stop] = Ride(pattern: number, board: trip.board, alight: position, start: trip.start, run: trip.run, arrive: minute)
-              if let meters = egress[stop], minute + minutesOnFoot(meters) < bestEnd {
-                bestEnd = minute + minutesOnFoot(meters)
-                end = (stop, bestEnd)
+        for trips in lineups(of: number) {
+          var aboard: (trip: Int, from: Int)?
+          for position in queue[number]!..<pattern.stops.count {
+            let stop = pattern.stops[position]
+            if let aboard, pattern.canAlight(at: position) {
+              let trip = trips[aboard.trip]
+              let minute = trip.start + pattern.runs[trip.run].arrive[position]
+              if minute < bestArrive[stop], minute < bestEnd {
+                bestArrive[stop] = minute
+                ride[stop] = Ride(pattern: number, board: aboard.from, alight: position, start: trip.start, run: trip.run, arrive: minute)
+                if let meters = egress[stop], minute + minutesOnFoot(meters) < bestEnd {
+                  bestEnd = minute + minutesOnFoot(meters)
+                  end = (stop, bestEnd)
+                }
               }
             }
-          }
-          guard pattern.canBoard(at: position), let from = ready[stop] else { continue }
-          let leave = trip.map { $0.start + pattern.runs[$0.run].leave[position] } ?? .max
-          if from < leave, let sooner = catchTrip(number, at: position, ready: from, before: leave) {
-            trip = (sooner.start, sooner.run, position)
+            guard pattern.canBoard(at: position), let from = ready[stop] else { continue }
+            if let aboard {
+              let trip = trips[aboard.trip]
+              if from >= trip.start + pattern.runs[trip.run].leave[position] { continue }
+            }
+            if let sooner = catchTrip(trips, of: pattern, at: position, ready: from), sooner != aboard?.trip {
+              aboard = (sooner, position)
+            }
           }
         }
       }
@@ -288,7 +291,7 @@ private final class JourneySearch {
     if let known = knownChanges[stop] { return known }
     let here = schedule.places[stop]
     var near = OrderedTable<Double>()
-    for (place, meters) in schedule.grid.near(here, within: TransitSchedule.changeMeters) { near[place] = meters }
+    for (place, meters) in schedule.grid.near(here, within: TransitSchedule.mostMeters) { near[place] = meters }
     for id in here.platformIDs.flatMap({ schedule.rules.partners[$0] ?? [] }) {
       guard let place = schedule.number(of: id), near[place] == nil else { continue }
       near[place] = here.distance(latitude: schedule.places[place].lat, longitude: schedule.places[place].lon)
@@ -302,45 +305,52 @@ private final class JourneySearch {
     return list
   }
 
-  private func lineup(of number: Int) -> Lineup {
+  /// The trips of a pattern on the road or still to come, as lists in which no bus overtakes
+  /// another: at every stop, the next one in the list is the next to come. One list is nearly
+  /// always enough. An express that serves the same stops as a slower bus, and passes it on the
+  /// way, makes a second.
+  private func lineups(of number: Int) -> [[Trip]] {
     if let known = knownLineups[number] { return known }
     let pattern = schedule.patterns[number]
-    let longest = pattern.maxLeave[pattern.maxLeave.count - 1]
-    var trips: [(start: Int, run: Int)] = []
+    let longest = pattern.runs.map { $0.leave[$0.leave.count - 1] }.max()!
+    var trips: [Trip] = []
     for group in pattern.groups {
       for pass in clock.passes where !pass.services.isDisjoint(with: group.services) {
         for (trip, start) in group.starts.enumerated() where pass.origin + start + longest >= clock.now {
-          trips.append((pass.origin + start, group.run(of: trip)))
+          trips.append(Trip(start: pass.origin + start, run: group.run(of: trip)))
         }
       }
     }
     trips.sort { $0.start < $1.start }
-    let lineup = Lineup(starts: trips.map(\.start), runs: trips.map(\.run))
-    knownLineups[number] = lineup
-    return lineup
-  }
-
-  /// The first trip to leave a stop of a pattern at or after `ready`, and before `before`.
-  private func catchTrip(_ number: Int, at position: Int, ready: Int, before: Int) -> (start: Int, run: Int)? {
-    let lineup = lineup(of: number)
-    let pattern = schedule.patterns[number]
-    var low = 0
-    var high = lineup.starts.count
-    while low < high {
-      let middle = (low + high) / 2
-      if lineup.starts[middle] + pattern.maxLeave[position] < ready { low = middle + 1 } else { high = middle }
-    }
-    var best: (start: Int, run: Int)?
-    var leave = before
-    for trip in low..<lineup.starts.count {
-      let start = lineup.starts[trip]
-      if start + pattern.minLeave[position] >= leave { break }
-      let minute = start + pattern.runs[lineup.runs[trip]].leave[position]
-      if minute >= ready, minute < leave {
-        best = (start, lineup.runs[trip])
-        leave = minute
+    var lists: [[Trip]] = []
+    for trip in trips {
+      if let list = lists.firstIndex(where: { staysBehind(trip, $0[$0.count - 1], on: pattern) }) {
+        lists[list].append(trip)
+      } else {
+        lists.append([trip])
       }
     }
-    return best
+    knownLineups[number] = lists
+    return lists
+  }
+
+  /// Whether a trip is never ahead of the one before it, at any stop.
+  private func staysBehind(_ trip: Trip, _ before: Trip, on pattern: TransitPattern) -> Bool {
+    let gap = trip.start - before.start
+    if trip.run == before.run { return gap >= 0 }
+    let (run, other) = (pattern.runs[trip.run], pattern.runs[before.run])
+    return run.leave.indices.allSatisfy { gap + run.leave[$0] >= other.leave[$0] && gap + run.arrive[$0] >= other.arrive[$0] }
+  }
+
+  /// The first trip of a lineup to leave a stop at or after `ready`, by its place in the list.
+  private func catchTrip(_ trips: [Trip], of pattern: TransitPattern, at position: Int, ready: Int) -> Int? {
+    var low = 0
+    var high = trips.count
+    while low < high {
+      let middle = (low + high) / 2
+      let leave = trips[middle].start + pattern.runs[trips[middle].run].leave[position]
+      if leave < ready { low = middle + 1 } else { high = middle }
+    }
+    return low < trips.count ? low : nil
   }
 }

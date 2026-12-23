@@ -72,15 +72,14 @@ func differences(_ schedule: TransitSchedule, from file: URL) throws -> [(name: 
   }
 
   func answer(_ asked: WebAnswers.Journeys) -> [WebAnswers.Journeys.Found] {
-    let drawn = asked.found.contains { $0.legs.contains { $0.path != nil } }
-    return schedule.journeys(from: schedule.stopsByID[asked.from]!, to: schedule.stopsByID[asked.to]!, after: date(asked.at)).map { journey in
+    schedule.journeys(from: schedule.stopsByID[asked.from]!, to: schedule.stopsByID[asked.to]!, after: date(asked.at)).map { journey in
       WebAnswers.Journeys.Found(arrive: minute(journey.arrival), legs: journey.legs.map { leg in
         switch leg {
         case .walk(let walk): .init(from: walk.from.id, to: walk.to.id, minutes: walk.minutes, meters: walk.meters)
         case .ride(let ride):
           .init(from: ride.from.id, to: ride.to.id, route: ride.route.id, headsign: ride.headsign,
                 depart: minute(ride.departure), arrive: minute(ride.arrival), stops: ride.stopIDs,
-                path: drawn ? schedule.path(of: ride).map { [$0.lon, $0.lat] } : nil)
+                path: schedule.path(of: ride).map { [$0.lon, $0.lat] })
         }
       })
     }

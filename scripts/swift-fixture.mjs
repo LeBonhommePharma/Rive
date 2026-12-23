@@ -41,10 +41,17 @@ const STOPS = {
   n1: { lat: 46.83, lon: -71.2 },
   n2: { lat: 46.86, lon: -71.2 },
   // Too far from n2 to walk to unasked, but the agency offers the change.
-  "n2-far": { lat: 46.86, lon: -71.185 },
-  n3: { lat: 46.9, lon: -71.185 },
-  s1: { lat: 46.77, lon: -71.2 },
+  "n2-far": { lat: 46.86, lon: -71.175 },
+  n3: { lat: 46.9, lon: -71.175 },
+  // Half a metre from the point that the loop's drawing has for it.
+  s1: { lat: 46.770004, lon: -71.2 },
   s2: { lat: 46.74, lon: -71.2 },
+  // A quarter of an hour on foot from s2, which no agency speaks of.
+  r1: { lat: 46.74, lon: -71.1855 },
+  r2: { lat: 46.7, lon: -71.16 },
+  q1: { lat: 46.75, lon: -71.3 },
+  q2: { lat: 46.75, lon: -71.27 },
+  q3: { lat: 46.75, lon: -71.24 },
   o1: { lat: 46.85, lon: -71.1 },
   lonely: { lat: 46.9, lon: -71.3 },
 };
@@ -71,12 +78,19 @@ const TRIPS = [
   ...every(["06:05", "21:05", 20], (t) => ["2", 0, "Nord", "week", `hub-b ${t(0)}, n1 ${t(8)}, n2 ${t(15)}`]),
   ...every(["06:18", "21:18", 60], (t) => ["3", 0, "Sud", "week", `hub-c ${t(0)}, s1 ${t(7)}, s2 ${t(13)}`]),
   ...every(["06:07", "21:07", 60], (t) => ["4", 0, "Plateau", "daily", `n2-far ${t(0)}, n3 ${t(48)}`]),
+  ...every(["06:00", "22:00", 30], (t) => ["6", 0, "Rang", "week", `r1 ${t(0)}, r2 ${t(12)}`]),
+  // The slow bus of each half hour is overtaken by the next one: in the morning before the second
+  // stop, in the afternoon only while that one waits there.
+  ...every(["07:00", "20:30", 30], (t) => ["7", 0, "Côte", "week", `q1 ${t(0)}, q2 ${t(20)}, q3 ${t(40)}`]),
+  ...every(["07:05", "11:35", 30], (t) => ["7", 0, "Côte", "week", `q1 ${t(0)}, q2 ${t(7)}, q3 ${t(15)}`]),
+  ...every(["12:05", "20:35", 30], (t) => ["7", 0, "Côte", "week", `q1 ${t(0)}, q2 ${t(8)}/${t(16)}, q3 ${t(36)}`]),
   // After midnight, and through the hour the clocks change.
   ["N", 0, "Nuit", "daily", "w1 23:55, hub-a 24:05, e2 24:20"],
   ["N", 0, "Nuit", "daily", "w1 24:30, hub-a 24:40, e2 24:55"],
   ["N", 0, "Nuit", "daily", "w1 01:30, hub-a 01:40, e2 01:55"],
   ["N", 0, "Nuit", "daily", "w1 02:30, hub-a 02:40, e2 02:55"],
   ["N", 0, "Nuit", "daily", "w1 03:30, hub-a 03:40, e2 03:55"],
+  ["Ns", 0, "Nuit de semaine", "week", "w1 25:00, hub-a 25:10, e2 25:25"],
   // Past the same corners twice.
   ...every(["09:00", "17:00", 60], (t) => ["L", 1, "Boucle", "week", `hub-a ${t(0)}, w2 ${t(6)}, n1 ${t(14)}, w2 ${t(22)}, hub-a ${t(28)}, s1 ${t(36)}`]),
   // More lines at one platform than any board had room for.
@@ -133,6 +147,23 @@ function encodePolyline(points) {
   return text;
 }
 
+function decodePolyline(text) {
+  const points = [];
+  const last = [0, 0];
+  for (let i = 0; i < text.length; points.push([last[1] / 1e5, last[0] / 1e5])) {
+    for (const axis of [0, 1]) {
+      let value = 0;
+      for (let scale = 1, more = true; more; scale *= 32) {
+        const chunk = text.charCodeAt(i++) - 63;
+        value += (chunk % 32) * scale;
+        more = chunk >= 32;
+      }
+      last[axis] += value % 2 === 1 ? -(value + 1) / 2 : value / 2;
+    }
+  }
+  return points;
+}
+
 function city() {
   const routeOf = (id, agencyId, trips) => {
     const [, dir, headsign, , calls] = trips.find((trip) => trip[0] === id);
@@ -169,7 +200,7 @@ function city() {
 /* --------------------------------------------------------------- answers */
 
 /** One line of JSON for each question, times in minutes since 1970. */
-function answers({ atlas, trips }, { boards, journeys }, decode) {
+function answers({ atlas, trips }, { boards, journeys }) {
   const net = openNetwork(atlas, trips);
   const place = (id) => ({ ...net.stops.get(id), stopId: id });
   const minute = (clock, at) => clock.origin / MINUTE_MS + at;
@@ -191,7 +222,7 @@ function answers({ atlas, trips }, { boards, journeys }, decode) {
             : {
                 from: leg.from.stopId, to: leg.to.stopId, route: leg.routeId, headsign: leg.headsign,
                 depart: minute(clock, leg.depart), arrive: minute(clock, leg.arrive), stops: leg.stopIds,
-                ...(decode ? { path: ridePath(net, leg, decode) } : {}),
+                path: ridePath(net, leg, decodePolyline),
               },
         ),
       }));
@@ -213,6 +244,8 @@ export function fixture() {
     "2026-10-15T02:40:00Z", // 22:40: most lines are done, and run tomorrow
     "2026-10-15T04:20:00Z", // 00:20: last night's service is still out
     "2026-10-17T14:00:00Z", // Saturday: next to nothing
+    "2026-10-19T04:30:00Z", // Monday 00:30: the night bus is here, and again in 24 hours to the minute
+    "2026-10-19T04:31:00Z", // 00:31: it is back within 24 hours
     "2026-11-01T05:20:00Z", // 01:20, for the first time
     "2026-11-01T06:20:00Z", // 01:20 again
     "2027-03-14T06:45:00Z", // 01:45, and there is no 02:45
@@ -225,16 +258,14 @@ export function fixture() {
   const stops = [...atlas.stops, ...trips.stopsExtra].map((stop) => stop.id);
   const pairs = [
     ["w1", "e2"], ["w1", "n2"], ["w1", "s2"], ["w1", "n3"], ["w1", "o1"], ["w2", "e1"], ["hub", "n1"], ["hub-a", "s1"],
-    ["e2", "w1"], ["n1", "s1"], ["w1", "quai"], ["lonely", "w1"],
+    ["e2", "w1"], ["n1", "s1"], ["w1", "quai"], ["lonely", "w1"], ["hub", "r2"], ["q1", "q2"], ["q1", "q3"], ["q2", "q3"],
   ];
-  const drawn = new Map([[encodePolyline(LOOP), LOOP]]);
   const found = answers(
     { atlas, trips },
     {
       boards: moments.flatMap((at) => stops.map((stop) => ({ at, stop }))),
       journeys: moments.flatMap((at) => pairs.map(([from, to]) => ({ at, from, to }))),
     },
-    (encoded) => drawn.get(encoded) ?? [],
   );
   return { "atlas.json": `${JSON.stringify(atlas)}\n`, "trips.json": `${JSON.stringify(trips)}\n`, "answers.json": textOfAnswers(found) };
 }

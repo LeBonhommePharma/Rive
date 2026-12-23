@@ -35,9 +35,6 @@ struct TransitPattern: Decodable, Sendable {
   private let noAlighting: Set<Int>
   let runs: [TransitRun]
   let groups: [TransitTripGroup]
-  /// Over every run, the least and the most minutes from setting out to leaving each stop.
-  let minLeave: [Int]
-  let maxLeave: [Int]
 
   private enum CodingKeys: String, CodingKey { case r, d, h, s, x, e, k, t }
 
@@ -55,8 +52,6 @@ struct TransitPattern: Decodable, Sendable {
     guard stopCount > 1, !runs.isEmpty, runs.allSatisfy({ $0.leave.count == stopCount }),
       groups.allSatisfy({ $0.runs.allSatisfy(runList.indices.contains) })
     else { throw TransitDataError.invalidData }
-    minLeave = (0..<stopCount).map { stop in runList.map { $0.leave[stop] }.min()! }
-    maxLeave = (0..<stopCount).map { stop in runList.map { $0.leave[stop] }.max()! }
   }
 
   /// The last stop has a time too, but nothing leaves from there.

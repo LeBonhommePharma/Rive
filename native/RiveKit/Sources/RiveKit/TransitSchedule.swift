@@ -163,8 +163,10 @@ public struct TransitSchedule: Sendable {
   /// Every line still to leave a stop, each with its next times, soonest line first.
   ///
   /// Trips are read, not times: a bus that ends here does not leave here, and one that only
-  /// lets riders off is no use to someone waiting. Tomorrow's first departure is only told of
-  /// a line that ran today and has run out.
+  /// lets riders off is no use to someone waiting.
+  ///
+  /// A board reaches 24 hours ahead: past that, a clock time stands for two departures. Tomorrow's
+  /// first is only told of a line that ran today and has run out.
   public func board(at stop: TransitStop, after moment: Date, perLine: Int = 6) -> [TransitBoardLine] {
     struct Line {
       let route: TransitRoute
@@ -191,10 +193,11 @@ public struct TransitSchedule: Sendable {
           if pass.day == clock.today { lines[index].ranToday = true }
           for (trip, start) in group.starts.enumerated() {
             let leave = pass.origin + start + pattern.runs[group.run(of: trip)].leave[position]
-            if pass.day > clock.today {
-              lines[index].tomorrow = min(lines[index].tomorrow ?? leave, leave)
-            } else if leave >= clock.now {
+            if leave < clock.now { continue }
+            if pass.day <= clock.today, leave < clock.now + 1440 {
               lines[index].minutes.insert(leave)
+            } else {
+              lines[index].tomorrow = min(lines[index].tomorrow ?? leave, leave)
             }
           }
         }

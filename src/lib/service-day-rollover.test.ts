@@ -18,10 +18,9 @@ import { minutesOfDay } from "./time";
  * the coming morning instead. On the Montréal feed that is 7.0% of all stored
  * minutes (290,111 of 4,145,872).
  *
- * The Swift reader never had this bug: TransitSchedule.swift walks
- * `for offset in -3...1` and asks each day's OWN calendar, anchored at local
- * noon minus twelve hours per the GTFS definition. These assertions hold it
- * and the JavaScript readers to the same answer.
+ * TransitSchedule.swift reads as many days back as a published trip can last,
+ * each on its OWN calendar and anchored at local noon minus twelve hours per the
+ * GTFS definition. RiveKitCheck holds it to the answers of schedule.js.
  */
 
 const TUESDAY = "20261223";

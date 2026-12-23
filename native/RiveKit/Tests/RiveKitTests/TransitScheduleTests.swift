@@ -60,6 +60,14 @@ final class TransitScheduleTests: XCTestCase {
     XCTAssertEqual(line("N", at: "w1", "2026-10-01T04:20:00Z")?.departures.first, date("2026-10-01T05:30:00Z"))
   }
 
+  func testABoardEndsBeforeTheSameTimeTomorrow() {
+    XCTAssertEqual(times(line("N", at: "w1", "2026-10-19T04:30:00Z")), ["00:30", "01:30", "02:30", "03:30", "23:55"])
+    XCTAssertEqual(times(line("N", at: "w1", "2026-10-19T04:31:00Z")), ["01:30", "02:30", "03:30", "23:55", "00:30"])
+    let weeknight = line("Ns", at: "w1", "2026-10-19T04:30:00Z")
+    XCTAssertEqual(weeknight?.isTomorrow, true, "today's one is at 25:00")
+    XCTAssertEqual(weeknight?.departures, [date("2026-10-20T05:00:00Z")])
+  }
+
   func testADayCountsFromNoonMinusTwelveHoursWhenTheClocksChange() {
     func origin(_ stamp: String) -> Date { schedule.date(schedule.origin(of: TransitSchedule.day(stamp: stamp)!)) }
     XCTAssertEqual(origin("20270313"), date("2027-03-13T05:00:00Z"))
@@ -77,6 +85,23 @@ final class TransitScheduleTests: XCTestCase {
     XCTAssertGreaterThanOrEqual(journey.rides[1].departure.timeIntervalSince(journey.rides[0].arrival), 270)
   }
 
+  func testAChangeCanBeAQuarterOfAnHourOnFoot() throws {
+    let journey = try XCTUnwrap(schedule.journeys(from: stop("hub"), to: stop("r2"), after: date("2026-10-14T13:59:00Z")).first)
+    guard journey.legs.count == 3, case .walk(let change) = journey.legs[1] else { return XCTFail("\(journey.legs)") }
+    XCTAssertEqual([change.from.id, change.to.id], ["s2", "r1"])
+    XCTAssertEqual(change.minutes, 15)
+  }
+
+  func testTheBusThatOvertakesIsTaken() throws {
+    func ride(_ from: String, _ to: String, _ moment: String) throws -> [String] {
+      let journey = try XCTUnwrap(schedule.journeys(from: stop(from), to: stop(to), after: date(moment)).first)
+      return [journey.rides[0].departure, journey.rides[0].arrival].map(schedule.clockText)
+    }
+    XCTAssertEqual(try ride("q1", "q3", "2026-10-14T13:59:00Z"), ["10:05", "10:20"], "the 10:00 arrives at 10:40")
+    XCTAssertEqual(try ride("q1", "q2", "2026-10-14T18:58:00Z"), ["15:05", "15:13"], "the 15:00 arrives at 15:20")
+    XCTAssertEqual(try ride("q1", "q3", "2026-10-14T18:58:00Z"), ["15:00", "15:40"], "the 15:05 waits at q2")
+  }
+
   func testAChangeTheAgencyRulesOutIsNeverMade() {
     for hour in 10..<22 {
       for journey in schedule.journeys(from: stop("w1"), to: stop("s2"), after: date("2026-10-14T\(hour):00:00Z")) {
@@ -91,6 +116,16 @@ final class TransitScheduleTests: XCTestCase {
     let journey = try XCTUnwrap(schedule.journeys(from: stop("hub-a"), to: stop("s1"), after: date("2026-10-14T13:59:00Z")).first)
     XCTAssertEqual(journey.departure, journey.rides[0].departure.addingTimeInterval(-60))
     XCTAssertGreaterThanOrEqual(journey.departure, date("2026-10-14T13:59:00Z"))
+  }
+
+  func testALoopIsDrawnFromWhereTheBusIsThen() throws {
+    let journeys = schedule.journeys(from: stop("w1"), to: stop("s2"), after: date("2026-10-14T13:59:00Z"))
+    let loop = try XCTUnwrap(journeys.first?.rides.first { $0.route.id == "L" })
+    XCTAssertEqual(loop.stopIDs, ["w2", "hub-a", "s1"])
+    let path = schedule.path(of: loop)
+    XCTAssertFalse(path.contains { $0.lat > 46.801 }, "it has been to n1 already")
+    XCTAssertEqual(path.first, TransitPoint(lat: 46.8, lon: -71.23), "the stop, ten metres from the drawing")
+    XCTAssertEqual(path.last, TransitPoint(lat: 46.77, lon: -71.2), "the drawing, which reaches the stop")
   }
 
   func testNoJourneyFromAStationToItself() {
