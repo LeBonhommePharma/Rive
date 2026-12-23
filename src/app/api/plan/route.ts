@@ -2,7 +2,7 @@ import { stationsFor } from "@/lib/bike-service";
 import { isCityId, loadAtlas, loadTimetable } from "@/lib/atlas/store";
 import { allowRateLimit, isPlace, parseClock, readJsonBody, requestRateLimitKey } from "@/lib/http";
 import { planTrip } from "@/lib/planner";
-import { activeServiceIndexes } from "@/lib/services";
+import { activeServiceIndexes, previousServiceIndexes } from "@/lib/services";
 import { minutesOfDay, montrealNow } from "@/lib/time";
 import { planTrajectories } from "@/lib/trajectory";
 
@@ -36,7 +36,8 @@ export async function POST(request: Request) {
   ]);
   const now = minutesOfDay(at);
   const active = activeServiceIndexes(atlas, at);
-  const itineraries = planTrip(atlas, timetable, body.from, body.to, now, active, bikes);
+  const carriedOver = previousServiceIndexes(atlas, at);
+  const itineraries = planTrip(atlas, timetable, body.from, body.to, now, active, bikes, carriedOver);
   const options = planTrajectories(atlas, timetable, body.from, body.to, now, active, bikes);
   return Response.json({
     city: body.city,
