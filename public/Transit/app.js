@@ -175,9 +175,26 @@ async function readJsonResponseLimited(response, maxBytes) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
+/** No deadline means a hung connection leaves a spinner up for ever. */
+const FETCH_TIMEOUT_MS = 20_000;
+
+/**
+ * AbortSignal.timeout is Safari 16+ / Chrome 103+. Where it is missing, go
+ * without a deadline rather than throwing on every request: an old phone gets
+ * today's behaviour, not a dead app.
+ */
+function fetchDeadline() {
+  if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") return undefined;
+  return AbortSignal.timeout(FETCH_TIMEOUT_MS);
+}
+
 async function fetchJsonLimited(url, init = {}, maxBytes = 4 * 1024 * 1024) {
   return readJsonResponseLimited(
-    await fetch(url, { ...init, redirect: "error" }),
+    await fetch(url, {
+      ...init,
+      redirect: "error",
+      signal: init.signal ?? fetchDeadline(),
+    }),
     maxBytes,
   );
 }
