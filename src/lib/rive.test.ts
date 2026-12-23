@@ -1650,7 +1650,7 @@ describe("watch remain", () => {
   it("returns a non-negative remain for a future depart and stays idle on empty payload", () => {
     assert.equal(remainMinutes([960], 950), 10);
     assert.equal(remainMinutes(["800"], 790), 10);
-    assert.ok((remainMinutes([10], 1430) ?? -1) >= 0);
+    assert.equal(remainMinutes([1450], 1430), 20);
     assert.equal(remainMinutes([], 950), null);
     assert.equal(remainMinutes(undefined, 950), null);
     assert.equal(remainMinutes(["nope"], 950), null);

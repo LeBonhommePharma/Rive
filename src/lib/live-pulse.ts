@@ -65,8 +65,8 @@ export function boardingStopName(
   return (typeof from.name === "string" && from.name) || (typeof from.label === "string" && from.label) || "";
 }
 
-/** Empty, walk-only, or past departs → end. Never invents a route. */
-export function livePulseFromTransit(input: LivePulseInput | null | undefined, now: number): LivePulseCommand {
+/** Empty, walk-only, or past departs → end. Never invents a route. `now` as in `remainMinutes`. */
+export function livePulseFromTransit(input: LivePulseInput | null | undefined, now: number | Date): LivePulseCommand {
   if (!input || typeof input !== "object") return { action: "end" };
   const route = asText(input.route);
   const stop = asText(input.stop);
