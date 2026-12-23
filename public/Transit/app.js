@@ -641,13 +641,16 @@ function planFromHere(from, destStop, now, active, carriedOver) {
               detour,
             }).minutes;
           }
-          const next = nextDeparture(state.timetable, origin, route.id, dir.id, now, active, carriedOver);
-          if (!next) continue;
           const walk1 = haversineMeters(from, origin);
           const walk2 = haversineMeters(dest, destStop);
           const w1 = walk1 > 40 ? Math.max(1, Math.round(walk1 / 75)) : 0;
           const w2 = walk2 > 40 ? Math.max(1, Math.round(walk2 / 75)) : 0;
-          const board = Math.max(now + w1, next.depart);
+          // Search from the minute the rider can actually be at the stop. Searching
+          // from `now` and then clamping with Math.max names a boarding minute that
+          // is not a scheduled departure: the chosen bus has already gone.
+          const next = nextDeparture(state.timetable, origin, route.id, dir.id, now + w1, active, carriedOver);
+          if (!next) continue;
+          const board = next.depart;
           const key = `${route.id}|${origin.id}|${dest.id}|${board}`;
           if (seen.has(key)) continue;
           seen.add(key);
@@ -758,12 +761,14 @@ function planFromHere(from, destStop, now, active, carriedOver) {
                 }
               }
               if (!bestT) continue;
-              const nextA = nextDeparture(state.timetable, origin, routeA.id, dirA.id, now, active, carriedOver);
-              if (!nextA) continue;
-              const rideA = hopSum(dirA.hops, iA, bestT.iT);
               const walk1 = haversineMeters(from, origin);
               const w1 = walk1 > 40 ? Math.max(1, Math.round(walk1 / 75)) : 0;
-              const boardA = Math.max(now + w1, nextA.depart);
+              // Same as the direct case: the first leg must leave at or after the
+              // minute the rider can reach the stop, not at or after `now`.
+              const nextA = nextDeparture(state.timetable, origin, routeA.id, dirA.id, now + w1, active, carriedOver);
+              if (!nextA) continue;
+              const rideA = hopSum(dirA.hops, iA, bestT.iT);
+              const boardA = nextA.depart;
               const arriveA = boardA + rideA;
               const nextB = nextDeparture(
                 state.timetable,

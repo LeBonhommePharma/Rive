@@ -295,13 +295,16 @@ export function planTrip(
           const j = indexOnDir(dir.stops, dest);
           if (i < 0 || j <= i) continue;
           const ride = hopSum(dir.hops, i, j);
-          const next = nextDeparture(timetable, origin, route.id, dir.id, now, active, undefined, carriedOver);
-          if (!next) continue;
           const walk1 = haversineMeters(from, origin);
           const walk2 = haversineMeters(dest, to);
           const w1 = walk1 > 40 ? walkMinutes(walk1) : 0;
           const w2 = walk2 > 40 ? walkMinutes(walk2) : 0;
-          const board = Math.max(now + w1, next.depart);
+          // Search from the minute the rider can actually be at the stop. Searching
+          // from `now` and then clamping with Math.max names a boarding minute that
+          // is not a scheduled departure: the chosen bus has already gone.
+          const next = nextDeparture(timetable, origin, route.id, dir.id, now + w1, active, undefined, carriedOver);
+          if (!next) continue;
+          const board = next.depart;
           const arriveRide = board + ride;
           const arrive = arriveRide + w2;
           const oPlace = placeFromStop(origin);
@@ -449,21 +452,23 @@ export function planTrip(
                 }
               }
               if (!bestT) continue;
+              const walk1 = haversineMeters(from, origin);
+              const w1 = walk1 > 40 ? walkMinutes(walk1) : 0;
+              // Same as the direct case: the first leg must leave at or after the
+              // minute the rider can reach the stop, not at or after `now`.
               const nextA = nextDeparture(
                 timetable,
                 origin,
                 routeA.id,
                 dirA.id,
-                now,
+                now + w1,
                 active,
                 undefined,
                 carriedOver,
               );
               if (!nextA) continue;
               const rideA = hopSum(dirA.hops, iA, bestT.iT);
-              const walk1 = haversineMeters(from, origin);
-              const w1 = walk1 > 40 ? walkMinutes(walk1) : 0;
-              const boardA = Math.max(now + w1, nextA.depart);
+              const boardA = nextA.depart;
               const arriveA = boardA + rideA;
               const nextB = nextDeparture(
                 timetable,
