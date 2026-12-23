@@ -94,8 +94,8 @@ describe("city index contract", () => {
       it("has a line for every trip, and a place for every stop a trip calls at or a line is drawn through", () => {
         const { atlas, timetable } = loadCity(city);
         const net = networkOf(atlas, timetable);
-        assert.deepEqual(net.stopIds.filter((id) => !net.stops.has(id)), []);
-        assert.deepEqual(net.patterns.filter((pattern) => !pattern.route), []);
+        assert.deepEqual(net.stopIds.filter((id: string) => !net.stops.has(id)), []);
+        assert.deepEqual(net.patterns.filter((pattern: { route?: unknown }) => !pattern.route), []);
         const drawn = [...net.routes.values()].flatMap((route) => route.dirs.flatMap((dir) => dir.stops));
         assert.deepEqual(drawn.filter((id) => !net.stops.has(id)), []);
       });
@@ -106,10 +106,10 @@ describe("city index contract", () => {
         const own = atlas.services.length;
         // An agency whose next file is in already hands over to it on its first day.
         const oneFile = net.services.length === own;
-        const used = new Set(net.patterns.flatMap((pattern) => pattern.packed.t.flatMap(([services]: [number[]]) => services)));
-        for (let k = 0; k < Math.max(...net.services.map((days) => days.length)); k++) {
+        const used = new Set(net.patterns.flatMap(({ packed }: { packed: { t: Array<[number[]]> } }) => packed.t.flatMap(([services]) => services)));
+        for (let k = 0; k < Math.max(...net.services.map((days: string) => days.length)); k++) {
           const listed = activeServiceIndexes(atlas, new Date((net.firstDay + k) * 86_400_000 + 17 * 3_600_000));
-          net.services.forEach((days, i) => {
+          net.services.forEach((days: string, i: number) => {
             if (i >= own || !used.has(i)) return;
             const runs = days[k] === "1";
             if (runs !== listed.has(i)) assert.ok(!runs && !oneFile, `${city}: ${atlas.services[i]}, day ${k}`);
