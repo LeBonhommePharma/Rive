@@ -1,5 +1,11 @@
-// Preload: run the suite as if it were FAKE_NOW (test harness only, not in the repo).
-const target = Date.parse(process.env.FAKE_NOW); if (!Number.isFinite(target)) throw new Error("FAKE_NOW?");
-const Real = Date; const delta = target - Real.now();
-class Shifted extends Real { constructor(...a) { if (a.length === 0) super(Real.now() + delta); else super(...a); } static now() { return Real.now() + delta; } }
-globalThis.Date = Shifted;
+// Temporary: what RTC's two live publications say for each holiday date.
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+const url = "https://cdn.rtcquebec.ca/Site_Internet/DonneesOuvertes/googletransit.zip";
+const seen = new Map();
+const rows = (p) => { if (!existsSync(p)) return []; const [h, ...l] = readFileSync(p, "utf8").replace(/^\uFEFF/, "").split(/\r?\n/).filter(Boolean); const k = h.split(",").map((x) => x.trim()); return l.map((x) => { const c = x.match(/("([^"]|"")*"|[^,]*)(,|$)/g).map((y) => y.replace(/,$/, "").replace(/^"|"$/g, "")); return Object.fromEntries(k.map((n, i) => [n, (c[i] ?? "").trim()])); }); };
+for (let i = 0; i < 12 && seen.size < 2; i++) { const d = `/tmp/rtc${i}`; mkdirSync(d); execFileSync("curl", ["-sSL", "--fail", "-H", "Cache-Control: no-cache", "-o", `${d}/f.zip`, `${url}?_=${Date.now()}${i}`]); execFileSync("unzip", ["-q", `${d}/f.zip`, "-d", d]); const s = rows(`${d}/feed_info.txt`)[0].feed_start_date; if (!seen.has(s)) seen.set(s, d); await new Promise((r) => setTimeout(r, 1500)); }
+console.log("RTCDIFF publications", [...seen.keys()].join(" "));
+const load = (d) => { const trips = new Map(rows(`${d}/trips.txt`).map((t) => [t.trip_id, t])); const short = new Map(rows(`${d}/routes.txt`).map((r) => [r.route_id, r.route_short_name])); const by = new Map(); for (const s of rows(`${d}/stop_times.txt`)) { const t = trips.get(s.trip_id); let x = by.get(t.service_id); if (!x) by.set(t.service_id, (x = new Set())); x.add(`${short.get(t.route_id)}|${s.stop_id}|${s.departure_time}`); } const dates = new Map(); for (const e of rows(`${d}/calendar_dates.txt`)) if (e.exception_type === "1") dates.set(e.date, [...(dates.get(e.date) || []), e.service_id]); return { by, dates }; };
+const packs = [...seen].sort().map(([s, d]) => [s, load(d)]);
+for (const day of ["20261223", "20261224", "20261225", "20261226", "20261227", "20261228", "20261229", "20261230", "20261231", "20270101", "20270102", "20270103", "20270104"]) { const sets = packs.map(([, p]) => { const o = new Set(); for (const id of p.dates.get(day) || []) for (const k of p.by.get(id) || []) o.add(k); return o; }); const ids = packs.map(([, p]) => (p.dates.get(day) || []).join("+")); if (sets.length < 2) { console.log("RTCDIFF", day, ids[0], sets[0].size); continue; } const [a, b] = sets; const gone = [...a].filter((k) => !b.has(k)), added = [...b].filter((k) => !a.has(k)); const lines = (l) => [...new Set(l.map((k) => k.split("|")[0]))].slice(0, 12).join(","); console.log(`RTCDIFF ${day} ${ids.join(" -> ")} | ${a.size} -> ${b.size} | only old ${gone.length} [${lines(gone)}] | only new ${added.length} [${lines(added)}]`); }

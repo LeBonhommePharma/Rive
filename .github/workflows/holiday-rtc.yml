@@ -1,0 +1,16 @@
+name: RTC publication diff (temporary, branch only)
+on:
+  push:
+    branches: [fix/holiday-schedules]
+permissions:
+  contents: read
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/shift-clock.mjs
