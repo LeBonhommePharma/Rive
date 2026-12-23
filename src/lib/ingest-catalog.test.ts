@@ -93,6 +93,42 @@ describe("ingest catalog", () => {
     assert.equal(fromEnv.city, "sherbrooke");
   });
 
+  it("switches a season-by-season agency to its next file on that file's first day", () => {
+    const feed = {
+      agency: "RTL",
+      url: "https://agency.test/autumn.zip",
+      next: { from: "20270104", url: "https://agency.test/winter.zip" },
+      slug: "rtl",
+      zip: "rtl.zip",
+      prefix: "rtl:",
+      licenseUrl: "https://agency.test/licence",
+    };
+    const city = { id: "montreal", name: "Montréal", center: [-73.5, 45.5], zoom: 12, gtfs: [feed] };
+    const on = (today: string) => regionsFromCatalog({ cities: [city] }, today)[0].feeds[0];
+    assert.equal(on("20270103").url, "https://agency.test/autumn.zip");
+    assert.equal(on("20270103").successorFrom, "20270104");
+    assert.equal(on("20270104").url, "https://agency.test/winter.zip");
+    assert.equal(on("20270104").successorFrom, undefined, "nothing is registered after the winter file");
+
+    const broken = (next: unknown) => () => regionsFromCatalog({ cities: [{ ...city, gtfs: [{ ...feed, next }] }] });
+    assert.throws(broken({ from: "2027-01-04", url: "https://agency.test/winter.zip" }), /next\.from must be YYYYMMDD/);
+    assert.throws(broken({ from: "20270104", url: "http://agency.test/winter.zip" }), /next\.url must be https/);
+    assert.throws(broken("https://agency.test/winter.zip"), /next must be an object/);
+  });
+
+  it("every registered successor takes over in the real registry", () => {
+    for (const city of catalog.cities as Array<{ id: string; gtfs: Array<{ slug: string; url: string; next?: { from: string; url: string } }> }>) {
+      for (const feed of city.gtfs) {
+        if (!feed.next) continue;
+        const on = (today: string) =>
+          selectRegions(regionsFromCatalog(catalog, today), city.id)[0].feeds.find((row: { slug: string }) => row.slug === feed.slug);
+        assert.equal(on("00000000").url, feed.url);
+        assert.equal(on(feed.next.from).url, feed.next.url);
+        assert.notEqual(feed.url, feed.next.url, `${feed.slug} is followed by itself`);
+      }
+    }
+  });
+
   it("removes the hardcoded ingest REGIONS table", () => {
     const source = readFileSync(ingestPath, "utf8");
     assert.doesNotMatch(source, /const REGIONS\b/);

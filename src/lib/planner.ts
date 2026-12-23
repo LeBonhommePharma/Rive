@@ -54,6 +54,11 @@ function entriesForStop(timetable: Timetable, stop: AtlasStop): TimetableEntry[]
 /**
  * Service-day passes for one instant. `shift` is subtracted from the stored
  * GTFS minute, so yesterday's 24:19 is read as today's 00:19.
+ *
+ * Tomorrow is not one of these passes. It is a fallback with its own calendar
+ * (`following`), consulted only for a line that ran today and has run out.
+ * Without `following` there is no fallback: a board that cannot see tomorrow's
+ * calendar says nothing about tomorrow rather than repeating today.
  */
 function servicePasses(
   active: Set<number>,
@@ -73,21 +78,32 @@ function nextDeparture(
   active: Set<number>,
   headsign?: string,
   carriedOver?: Set<number>,
+  following?: Set<number>,
 ): { depart: number; headsign: string } | null {
   let best: { depart: number; headsign: string } | null = null;
+  const rows = entriesForStop(timetable, stop).filter((row) => {
+    if (row.r !== routeId) return false;
+    if (row.d !== dir && dir != null) return false;
+    return !(headsign && row.h && row.h !== headsign);
+  });
+  const consider = (depart: number | null, row: TimetableEntry) => {
+    if (depart != null && (!best || depart < best.depart)) best = { depart, headsign: row.h };
+  };
+  let ranToday = false;
   for (const { services, shift } of servicePasses(active, carriedOver)) {
-    for (const row of entriesForStop(timetable, stop)) {
-      if (row.r !== routeId) continue;
-      if (row.d !== dir && dir != null) continue;
-      if (headsign && row.h && row.h !== headsign) continue;
+    for (const row of rows) {
       if (!row.s.some((s) => services.has(s))) continue;
+      if (shift === 0 && row.t.length > 0) ranToday = true;
       // A carried-over pass only ever contributes the agency's 24:00+ trips.
       const times = shift === 0 ? row.t : row.t.filter((t) => t >= 1440).map((t) => t - shift);
-      if (times.length === 0) continue;
-      // No wrap on a carried-over pass: its "first time tomorrow" is today's own board.
-      const depart = nextAfter(times, now, shift === 0);
-      if (depart == null) continue;
-      if (!best || depart < best.depart) best = { depart, headsign: row.h };
+      consider(nextAfter(times, now), row);
+    }
+  }
+  if (ranToday && following) {
+    for (const row of rows) {
+      if (!row.s.some((s) => following.has(s))) continue;
+      const tomorrow = nextAfter(row.t, now - 1440);
+      consider(tomorrow == null ? null : tomorrow + 1440, row);
     }
   }
   return best;
@@ -170,6 +186,7 @@ export function departuresAtStop(
   active: Set<number>,
   limit = 32,
   carriedOver?: Set<number>,
+  following?: Set<number>,
 ) {
   const routes = routeById(atlas);
   const rows: Array<{
@@ -191,9 +208,13 @@ export function departuresAtStop(
    * whichever sorted first: at 00:15 the carried-over row wins on `depart` and
    * the rest of today's service silently drops off that row's `times`.
    */
-  const merged = new Map<string, { route: AtlasRoute; headsign: string; minutes: number[] }>();
+  const merged = new Map<
+    string,
+    { route: AtlasRoute; headsign: string; minutes: number[]; ranToday: boolean; tomorrow: number }
+  >();
+  const entries = entriesForStop(timetable, stop);
   for (const { services, shift } of servicePasses(active, carriedOver)) {
-    for (const entry of entriesForStop(timetable, stop)) {
+    for (const entry of entries) {
       if (!entry.s.some((s) => services.has(s))) continue;
       const route = routes.get(entry.r);
       if (!route) continue;
@@ -205,17 +226,30 @@ export function departuresAtStop(
       const headsign = entry.h || route.longName;
       const key = `${route.id}|${headsign}`;
       const slot = merged.get(key);
-      if (slot) slot.minutes.push(...minutes);
-      else merged.set(key, { route, headsign, minutes: [...minutes] });
+      if (slot) {
+        slot.minutes.push(...minutes);
+        slot.ranToday ||= shift === 0;
+      } else {
+        merged.set(key, { route, headsign, minutes: [...minutes], ranToday: shift === 0, tomorrow: Infinity });
+      }
+    }
+  }
+  // Tomorrow's first trip comes off tomorrow's calendar, for lines that ran today.
+  if (following) {
+    for (const entry of entries) {
+      if (entry.t.length === 0 || !entry.s.some((s) => following.has(s))) continue;
+      const route = routes.get(entry.r);
+      const slot = route && merged.get(`${route.id}|${entry.h || route.longName}`);
+      if (slot?.ranToday) slot.tomorrow = Math.min(slot.tomorrow, entry.t[0] + 1440);
     }
   }
 
-  for (const { route, headsign, minutes } of merged.values()) {
+  for (const { route, headsign, minutes, tomorrow } of merged.values()) {
     minutes.sort((a, b) => a - b);
     const upcoming = minutes.filter((t) => t >= now).slice(0, 6);
-    // Only a day with nothing left at all falls back to "first service
-    // tomorrow"; a carried-over trip that has already gone is simply gone.
-    const wrapped = upcoming.length > 0 ? upcoming : minutes.slice(0, 1).map((t) => t + 1440);
+    // Only a line with nothing left at all falls back to its first trip
+    // tomorrow, and only if it runs tomorrow.
+    const wrapped = upcoming.length > 0 ? upcoming : Number.isFinite(tomorrow) ? [tomorrow] : [];
     if (wrapped.length === 0) continue;
     const depart = wrapped[0];
     rows.push({
@@ -247,6 +281,7 @@ export function planTrip(
   active: Set<number>,
   bikes: BikeStation[] = [],
   carriedOver?: Set<number>,
+  following?: Set<number>,
 ): Itinerary[] {
   if (!atlas || !timetable || !isFinitePoint(from) || !isFinitePoint(to) || !Number.isFinite(now)) return [];
   const routes = routeById(atlas);
@@ -344,7 +379,7 @@ export function planTrip(
           // Search from the minute the rider can actually be at the stop. Searching
           // from `now` and then clamping with Math.max names a boarding minute that
           // is not a scheduled departure: the chosen bus has already gone.
-          const next = nextDeparture(timetable, origin, route.id, dir.id, now + w1, active, undefined, carriedOver);
+          const next = nextDeparture(timetable, origin, route.id, dir.id, now + w1, active, undefined, carriedOver, following);
           if (!next) continue;
           const board = next.depart;
           const arriveRide = board + ride;
@@ -515,6 +550,7 @@ export function planTrip(
                 active,
                 undefined,
                 carriedOver,
+                following,
               );
               if (!nextA) continue;
               const rideA = hopSum(dirA.hops, iA, bestT.iT);
@@ -529,6 +565,7 @@ export function planTrip(
                 active,
                 undefined,
                 carriedOver,
+                following,
               );
               if (!nextB) continue;
               const rideB = hopSum(dirB.hops, bestT.jT, jB);

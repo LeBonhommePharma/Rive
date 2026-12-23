@@ -186,6 +186,9 @@ export function planTrajectories(
   now: number,
   active: Set<number>,
   bikes: BikeStation[] = [],
+  carriedOver?: Set<number>,
+  following?: Set<number>,
 ): Array<TrajectoryOption & { gap: number }> {
-  return annotateTimeGaps(rankByDoorToDoor(trajectoryChoices(planTrip(atlas, timetable, from, to, now, active, bikes))));
+  const itineraries = planTrip(atlas, timetable, from, to, now, active, bikes, carriedOver, following);
+  return annotateTimeGaps(rankByDoorToDoor(trajectoryChoices(itineraries)));
 }

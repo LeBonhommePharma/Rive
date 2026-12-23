@@ -17,15 +17,14 @@
  * 5 min, 2 at 7 min) and no `transfer_type=3`. Sherbrooke declares 325 over
  * 2 minutes and 8 pairs as `transfer_type=3`, meaning not possible at all.
  *
- * This runs the real app.js planner, not a copy of its logic: the file is sliced
- * after its imports and evaluated in a VM, the way atlas-location.test.ts does.
+ * This runs the real app.js planner, not a copy of its logic (app-page-testkit.ts).
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import vm from "node:vm";
+import { appPage } from "./app-page-testkit";
 
-const ROOT = new URL("../../public/Transit/", import.meta.url);
 const CITIES = ["quebec", "sherbrooke"] as const;
 const PAIRS = 400;
 const SEED = 20261223;
@@ -34,43 +33,6 @@ type Leg = { kind: string; depart?: number; arrive?: number; from?: { lon: numbe
 type Plan = { legs: Leg[] };
 type Stop = { id: string; lon: number; lat: number };
 type Atlas = { stops: Stop[]; services: unknown[]; transfers?: Array<{ from: string; to: string; type: number; sec?: number }> };
-
-async function planner() {
-  const src = readFileSync(new URL("app.js", ROOT), "utf8");
-  const afterImports = src.indexOf("\n", src.indexOf('from "./bikes.js";')) + 1;
-  const beforeDom = src.indexOf('window.addEventListener("pagehide", cancelLocation);');
-  assert.ok(afterImports > 0 && beforeDom > afterImports, "app.js no longer has the expected import/DOM boundary");
-  const slice = src.slice(afterImports, beforeDom).replaceAll("import.meta.url", JSON.stringify("https://rive.test/Transit/app.js"));
-
-  const api: Record<string, unknown> = {};
-  for (const m of ["webgpu", "celestial", "shade", "rive-kit", "buildings", "visibility", "conditions", "bikes"]) {
-    Object.assign(api, await import(new URL(`${m}.js`, ROOT).href));
-  }
-  const noop = () => {};
-  const context = vm.createContext({
-    ...api, console, Math, Map, Set, JSON, Date, Number, String, Array, Object, Boolean, Promise, RegExp, Error,
-    isFinite, isNaN, parseFloat, parseInt, encodeURIComponent, decodeURIComponent, structuredClone,
-    URL, URLSearchParams, TextDecoder, AbortController, AbortSignal, Intl,
-    setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask,
-    requestAnimationFrame: () => 0,
-    performance: { now: () => 0 },
-    location: { search: "", href: "https://rive.test/Transit/" },
-    fetch: async () => ({ ok: false, status: 503 }),
-    localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
-    navigator: { language: "fr", userAgent: "node", geolocation: {} },
-    window: { addEventListener: noop, matchMedia: () => ({ matches: false, addEventListener: noop }), devicePixelRatio: 1 },
-    document: {
-      getElementById: () => null,
-      createElement: () => ({ style: {}, classList: { add: noop, remove: noop, toggle: noop }, addEventListener: noop }),
-      addEventListener: noop,
-      body: { classList: { add: noop, remove: noop } },
-      documentElement: { style: { setProperty: noop } },
-    },
-  });
-  vm.runInContext(slice, context, { filename: "app.js" });
-  assert.equal(vm.runInContext("typeof planFromHere", context), "function", "app.js no longer defines planFromHere");
-  return context;
-}
 
 /** Every connection the page offers between two transit legs, as whole minutes. */
 function connections(city: string, context: vm.Context) {
@@ -128,7 +90,7 @@ function connections(city: string, context: vm.Context) {
 describe("the published page honours the agency's transfer rules", () => {
   for (const city of CITIES) {
     it(`${city}: no connection is shorter than transfers.txt allows`, async () => {
-      const context = await planner();
+      const context = await appPage();
       const { itineraries, found, declared, impossibleCount } = connections(city, context);
 
       // Anti-vacuity. A pass here must mean the rules were consulted on real

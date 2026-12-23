@@ -29,7 +29,7 @@ import {
   regionsFromCatalog,
   selectRegions,
 } from "./gtfs-catalog.mjs";
-import { assertCoverageIncludesToday, feedCoverageEnd } from "./gtfs-coverage.mjs";
+import { assertCoverageIncludesToday, endingFeeds, feedCoverageEnd } from "./gtfs-coverage.mjs";
 import { collapseLoneBusStations } from "./gtfs-stations.mjs";
 import {
   EXIT_FAILED,
@@ -1017,8 +1017,10 @@ async function ingestRegion(region, force, feedRows) {
   const committedStart = readOnDiskMeta(join(OUT, region.city))?.updated || "";
   const acquired = region.feeds.map((feed, index) => {
     const outcome = acquireFeed(feed, force, { committedStart: index === 0 ? committedStart : "" });
-    feedRows.push({ city: region.city, feed: feed.slug, agency: feed.agencyHint, url: feed.url, ...outcome, dir: undefined });
-    return { feed, outcome };
+    const row = { city: region.city, feed: feed.slug, agency: feed.agencyHint, url: feed.url, ...outcome, dir: undefined };
+    if (feed.successorFrom) row.successorFrom = feed.successorFrom;
+    feedRows.push(row);
+    return { feed, outcome, row };
   });
 
   const dead = acquired.find(({ outcome }) => outcome.status === "failed");
@@ -1045,7 +1047,11 @@ async function ingestRegion(region, force, feedRows) {
   let merged;
   try {
     const pieces = [];
-    for (const { feed, outcome } of acquired) pieces.push(await ingestFeed(region, feed, outcome.dir));
+    for (const { feed, outcome, row } of acquired) {
+      const piece = await ingestFeed(region, feed, outcome.dir);
+      row.coverageEnd = piece.meta.end;
+      pieces.push(piece);
+    }
     merged = mergePieces(region, pieces);
     await runCoverageAssert(merged);
   } catch (error) {
@@ -1107,7 +1113,7 @@ async function main() {
     }
   }
 
-  const settled = settleRefreshRun({ citiesBuilt, feeds, cityFailures, staleEdges });
+  const settled = settleRefreshRun({ citiesBuilt, feeds, cityFailures, staleEdges, endingFeeds: endingFeeds(feeds) });
   const report = settled.report;
   const reportPath = process.env.GTFS_REFRESH_REPORT || join(CACHE, "refresh-report.json");
   mkdirSync(dirname(reportPath), { recursive: true });

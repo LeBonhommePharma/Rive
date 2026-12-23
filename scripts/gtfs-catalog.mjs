@@ -3,6 +3,7 @@
  * Import-safe: no network, no writes, no ingest.
  */
 import { readFileSync } from "node:fs";
+import { montrealYyyymmdd } from "./gtfs-coverage.mjs";
 
 function fail(message) {
   throw new Error(message);
@@ -23,6 +24,23 @@ function finiteNumber(value, label) {
   return value;
 }
 
+/**
+ * An agency that publishes each season at its own address (RTL, STTR) has two
+ * official feeds at the change of season, and they do not overlap: STTR's
+ * autumn file ends 20261226 and its winter file starts 20261227. `next` names
+ * the coming file and its first day. Until that day the current file is right
+ * and the coming one is empty; from that day it is the other way round.
+ */
+function validateNext(next, label) {
+  if (next === undefined) return undefined;
+  if (!isPlainObject(next)) fail(`${label} next must be an object`);
+  const from = requiredString(next.from, `${label} next.from`);
+  if (!/^\d{8}$/.test(from)) fail(`${label} next.from must be YYYYMMDD`);
+  const url = requiredString(next.url, `${label} next.url`);
+  if (!url.startsWith("https://")) fail(`${label} next.url must be https`);
+  return { from, url };
+}
+
 function validateFeed(feed, cityId, index) {
   if (!isPlainObject(feed)) fail(`City ${cityId} feed ${index} must be an object`);
   const label = `City ${cityId} feed ${index}`;
@@ -38,9 +56,11 @@ function validateFeed(feed, cityId, index) {
   const licenseUrl = requiredString(feed.licenseUrl, `${label} licenseUrl`);
   if (!licenseUrl.startsWith("https://")) fail(`${label} licenseUrl must be https`);
   const attribution = requiredString(feed.attribution ?? "", `${label} attribution`, { allowEmpty: true });
+  const next = validateNext(feed.next, label);
   return {
     agency,
     url,
+    ...(next ? { next } : {}),
     slug,
     zip,
     prefix,
@@ -93,7 +113,13 @@ export function loadCatalogFromFile(path) {
   return loadCatalog(parsed);
 }
 
-export function regionsFromCatalog(catalog) {
+/** The publication that covers `today` (YYYYMMDD, America/Montreal), and the one still to come. */
+function publicationFor(feed, today) {
+  if (!feed.next) return { url: feed.url };
+  return today >= feed.next.from ? { url: feed.next.url } : { url: feed.url, successorFrom: feed.next.from };
+}
+
+export function regionsFromCatalog(catalog, today = montrealYyyymmdd()) {
   const loaded = loadCatalog(catalog);
   return loaded.cities.map((city) => ({
     city: city.id,
@@ -103,7 +129,7 @@ export function regionsFromCatalog(catalog) {
     feeds: city.gtfs.map((feed) => ({
       slug: feed.slug,
       zip: feed.zip,
-      url: feed.url,
+      ...publicationFor(feed, today),
       attribution: feed.attribution,
       licenseUrl: feed.licenseUrl,
       agencyHint: feed.agency,

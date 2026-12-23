@@ -7,7 +7,7 @@ import type { Atlas, Timetable } from "./atlas/types";
 import { formatShownLine, shownConditions } from "./conditions";
 import { firstStopFromQuery } from "./search";
 import { departuresAtStop } from "./planner";
-import { activeServiceIndexes } from "./services";
+import { activeServiceIndexes, followingServiceIndexes, previousServiceIndexes } from "./services";
 import { formatClock, minutesOfDay } from "./time";
 
 function dataRoot(): string {
@@ -77,7 +77,16 @@ export function renderTransitSnapshot(opts: {
   }
   const now = opts.now instanceof Date && Number.isFinite(opts.now.getTime()) ? opts.now : new Date();
   const at = minutesOfDay(now);
-  const rows = departuresAtStop(pack.atlas, pack.timetable, stop, at, activeServiceIndexes(pack.atlas, now), 6);
+  const rows = departuresAtStop(
+    pack.atlas,
+    pack.timetable,
+    stop,
+    at,
+    activeServiceIndexes(pack.atlas, now),
+    6,
+    previousServiceIndexes(pack.atlas, now),
+    followingServiceIndexes(pack.atlas, now),
+  );
   lines.push(stop.name);
   if (!rows.length) {
     lines.push("Aucun passage restant.");

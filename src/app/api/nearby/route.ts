@@ -1,7 +1,7 @@
 import { isCityId, loadAtlas, loadTimetable } from "@/lib/atlas/store";
 import { allowRateLimit, isFiniteCoordinate, parseClock, requestRateLimitKey } from "@/lib/http";
 import { nearbyBoard } from "@/lib/lines";
-import { activeServiceIndexes } from "@/lib/services";
+import { activeServiceIndexes, followingServiceIndexes, previousServiceIndexes } from "@/lib/services";
 import { minutesOfDay, montrealNow } from "@/lib/time";
 
 export const runtime = "nodejs";
@@ -38,7 +38,17 @@ export async function GET(request: Request) {
   }
   const [atlas, timetable] = await Promise.all([loadAtlas(city), loadTimetable(city)]);
   const now = minutesOfDay(at);
-  const board = nearbyBoard(atlas, timetable, { lon, lat }, now, activeServiceIndexes(atlas, at), dest);
+  const board = nearbyBoard(
+    atlas,
+    timetable,
+    { lon, lat },
+    now,
+    activeServiceIndexes(atlas, at),
+    dest,
+    undefined,
+    previousServiceIndexes(atlas, at),
+    followingServiceIndexes(atlas, at),
+  );
   return Response.json({
     city,
     at: at.toISOString(),

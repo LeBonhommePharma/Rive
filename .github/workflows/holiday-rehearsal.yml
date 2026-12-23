@@ -1,0 +1,42 @@
+name: Holiday rehearsal (temporary, branch only)
+on:
+  push:
+    branches: [fix/holiday-schedules]
+permissions:
+  contents: read
+jobs:
+  rehearse:
+    strategy:
+      fail-fast: false
+      matrix:
+        now: ["2026-12-25T10:00:00-05:00", "2026-12-27T10:00:00-05:00", "2027-01-02T10:00:00-05:00", "2027-01-04T10:00:00-05:00"]
+    name: As of ${{ matrix.now }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      FAKE_NOW: ${{ matrix.now }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Refresh as of that day
+        run: |
+          set +e
+          NODE_OPTIONS="--import $PWD/scripts/shift-clock.mjs" node --max-old-space-size=8192 scripts/ingest-gtfs.mjs --force > ingest.log 2>&1
+          echo "REHEARSAL ingest exit $?"
+          grep -E "overridden|feed_start_date|packed|wrote|!!|skipped" ingest.log | sed 's/^/REHEARSAL /'
+          node -e '
+            const {readFileSync}=require("fs");const reg=JSON.parse(readFileSync("src/lib/registry.json"));const st=process.env.FAKE_NOW.slice(0,10).replaceAll("-","");
+            for(const c of reg.cities){const a=JSON.parse(readFileSync(`public/data/${c.id}/atlas.json`)),t=JSON.parse(readFileSync(`public/data/${c.id}/timetable.json`));const pre=c.gtfs.map(g=>g.prefix).filter(Boolean);
+            const dow=(new Date(Date.UTC(+st.slice(0,4),+st.slice(4,6)-1,+st.slice(6))).getUTCDay()+6)%7;const ix=new Map(a.services.map((s,i)=>[s,i]));const on=new Set();
+            for(const r of a.calendar)if(st>=r.start&&st<=r.end&&r.days[dow]===1)on.add(ix.get(r.id));for(const e of a.exceptions)if(e.date===st){if(e.type===1)on.add(ix.get(e.id));if(e.type===2)on.delete(ix.get(e.id))}
+            for(const g of c.gtfs){let n=0;for(const es of Object.values(t))for(const e of es)if((pre.find(p=>e.r.startsWith(p))??"")===g.prefix&&e.s.some(s=>on.has(s)))n+=e.t.length;console.log(`REHEARSAL ${st} ${g.agency}: ${n} stop departures, source ${a.meta.agencies.find(x=>x.id===g.agency).sourceUrl.split("/").pop()}`)}}'
+      - name: Whole suite as of that day, on what it built
+        run: |
+          set +e
+          NODE_OPTIONS="--import $PWD/scripts/shift-clock.mjs" npm test > test.log 2>&1; rc=$?
+          grep -E "^# (tests|pass|fail)|^TRAJECTORY|^\s*not ok|^# TRAJECTORY" test.log | sed 's/^/REHEARSAL /'
+          exit $rc

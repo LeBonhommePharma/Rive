@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { Atlas, AtlasStop, Timetable } from "./atlas/types";
 import { departuresAtStop } from "./planner";
-import { activeServiceIndexes } from "./services";
+import { activeServiceIndexes, daysUntilService, followingServiceIndexes } from "./services";
 import { minutesOfDay } from "./time";
 
 function shippedCities(): string[] {
@@ -84,11 +84,14 @@ describe("city index contract", () => {
         }
       });
 
-      it("has at least one active service for now", () => {
+      // Not "today": Sherbrooke and Trois-Rivières run nothing on 25 December
+      // and 1 January, and say so in their own calendars.
+      it("has an active service today or within three days", () => {
         const { atlas } = loadCity(city);
-        assert.ok(
-          activeServiceIndexes(atlas, new Date()).size > 0,
-          `${city} has no active service on ${new Date().toISOString()}`,
+        assert.notEqual(
+          daysUntilService(atlas, new Date()),
+          null,
+          `${city} has no active service from ${new Date().toISOString()} on`,
         );
       });
 
@@ -101,10 +104,13 @@ describe("city index contract", () => {
         const rows = timetable[stop.id];
         assert.ok(Array.isArray(rows) && rows.length > 0, `${city} ${stop.id} timetable row is empty`);
 
-        const departures = departuresAtStop(atlas, timetable, stop, minutesOfDay(now), active);
+        const following = followingServiceIndexes(atlas, now);
+        const at = minutesOfDay(now);
+        const departures = departuresAtStop(atlas, timetable, stop, at, active, 32, undefined, following);
         assert.ok(Array.isArray(departures));
-        const serviced = rows.some((row) => row.t.length > 0 && row.s.some((service) => active.has(service)));
-        if (active.size > 0 && serviced) {
+        const runs = (services: Set<number>, from: number) =>
+          rows.some((row) => row.t.some((t) => t >= from) && row.s.some((service) => services.has(service)));
+        if (runs(active, at)) {
           assert.ok(departures.length > 0, `${city} ${stop.name} should have a departure while services are active`);
         }
       });

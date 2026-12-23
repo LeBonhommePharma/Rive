@@ -434,7 +434,7 @@ test("atlas background replanning preserves the camera and destination search wh
     Object.assign(app.element("trips"), { querySelectorAll: () => [] });
     Object.assign(app.context, {
       riderPoint: () => app.state.camera, clockMinutes: () => 720, activeServiceIndexes: () => [],
-      previousServiceIndexes: () => [],
+      previousServiceIndexes: () => [], followingServiceIndexes: () => [],
       planFromHere: () => itineraries, fitTrip: () => fitted++, tripMix: () => "walk",
       originDescription: () => "départ choisi", escapeHtml: (value: string) => value, formatClock: () => "12:00",
     });
