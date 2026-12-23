@@ -11,8 +11,8 @@ jobs:
           python3 - <<'PY'
           import json,subprocess,zipfile,io,csv,collections,re
           reg=json.load(open('src/lib/registry.json'))
-          for c in reg['cities']:
-              for f in c['gtfs']:
+          for c in reg['cities'][1:]:
+              for f in [g for g in c['gtfs'] if g['slug'] in ('rtl','sts','sttr')]:
                   urls=[f['url']]+([f['next']['url']] if f.get('next') else [])
                   for u in urls:
                       print('=====',f['slug'],u)
@@ -22,7 +22,7 @@ jobs:
                       print('  '.join(f'{i.filename}:{i.file_size}' for i in z.infolist()))
                       def rows(n):
                           if n not in z.namelist(): return
-                          yield from csv.DictReader(io.TextIOWrapper(z.open(n),'utf-8-sig',newline=''))
+                          yield from csv.DictReader(io.TextIOWrapper(z.open(n),'utf-8-sig',errors='replace',newline=''))
                       for n in ('feed_info.txt','agency.txt'):
                           print(n,[dict(x) for x in rows(n)][:3])
                       fr=list(rows('frequencies.txt')); print('frequencies',len(fr),[dict(x) for x in fr[:3]])
