@@ -65,25 +65,25 @@ What does hold, and is enforced in code:
 - Ingest refuses a feed whose GTFS calendar has already ended
   (`assertCoverageIncludesToday`, `scripts/gtfs-coverage.mjs`). An expired feed cannot
   be built into the atlas in the first place.
-- Past the end of a service window, `activeServices` (`src/lib/services.ts`) matches
-  nothing, so the app returns **no departures** rather than wrong ones. The failure
-  mode is silence, not a fabricated timetable.
-
-- A board that has run out for the day shows the first trip off **tomorrow's** calendar
-  (`followingServiceIndexes`, and its twin in `public/Transit/app.js`), and nothing if
-  tomorrow has none. It used to repeat today's first trip, which on 24 December promised
-  Sherbrooke a 25 December bus that does not run.
-- RTL and STTR publish each season at a new address, and the two files do not overlap.
-  `next: { from, url }` on a feed in `src/lib/registry.json` names the coming file and its
-  first day; the first refresh on or after that day switches to it. Once it has, move
-  `next.url` into `url` and drop `next`.
+- Past the end of a service window no service runs, so the app shows **no departures**
+  rather than wrong ones. The failure mode is silence, not a fabricated timetable.
+- Holidays come from the agencies' own files. The ingest applies `calendar.txt` and
+  `calendar_dates.txt` once, and ships each service's dates in `trips.json`. A board that
+  has run out for the day shows the first trip off **tomorrow's** calendar, and nothing if
+  tomorrow has none.
+- Where an agency's notice and its file disagree, the file's times are shown as published,
+  with the agency's name, the last date of its file and a link to its own notices.
+- RTL and STTR publish each season at a new address. `next: { url }` on a feed in
+  `src/lib/registry.json` names the coming file. Both are read, and each file says for
+  itself which days it covers. Once the new one is in force, move `next.url` into `url`
+  and drop `next`.
 - The refresh names any feed that ends within 14 days with no `next` registered, and goes
   red from three days out (`endingFeeds`, `scripts/gtfs-coverage.mjs`). It looks at each
   agency, because the city-wide check above lets RTL run out behind STM's later end date.
 
-What does not hold: nothing re-checks published data as time passes, and the shipped
-UI displays no "last updated" value. The served commit is recoverable from page source
-only — `publish-transit.mjs` injects `<meta name="build-sha">` into `index.html`.
+An open page asks once an hour whether there is newer data. The served commit is
+recoverable from page source only — `publish-transit.mjs` injects
+`<meta name="build-sha">` into `index.html`.
 
 ## Run locally
 
@@ -114,10 +114,16 @@ static atlas (`next.config.ts`), which is the artifact that actually ships.
 agency zip with `curl -L --fail` into `.cache/gtfs/`, validates the archive (entry-name
 allowlist, entry count, compressed and uncompressed size caps, mandatory `routes.txt`),
 merges the feeds of a city into one atlas, asserts calendar coverage, and writes
-`public/data/<city>/{atlas,timetable,meta}.json` plus a top-level `public/data/index.json`.
+`public/data/<city>/{atlas,trips,timetable,meta}.json` plus a top-level `public/data/index.json`.
 
 Linked per city: stops and stations, routes with official colours, `shapes`
 trajectories, and `stop_times` resolved against `calendar` / `calendar_dates`.
+
+`trips.json` holds every trip, in the format described at the top of
+`scripts/gtfs-trips.mjs`. The web page and the server read it through one module,
+`public/Transit/schedule.js`. `timetable.json`, the older list of times per stop, is still
+written for readers that have not moved. The files of a city carry the same `build`, and a
+reader refuses two that do not match.
 
 **Refresh** — `.github/workflows/update-gtfs.yml`, cron `17 */6 * * *` (every six
 hours). Runs the ingest with `--force`, commits `public/data` only if it changed, then
@@ -150,14 +156,6 @@ atlas, and the workflow commits the healthy cities before failing the job red so
 human looks. Exit codes: 0 all fresh or a stale CDN edge whose committed atlas is
 already newer, 3 degraded, 1 nothing written. A stale-edge skip is not listed in
 `refreshFailures`.
-
-**`builtAt` under-reports freshness.** The "keep the index timestamp stable" step in
-`update-gtfs.yml` compares only index-level metadata, excluding `builtAt`. Commit
-`647da8c` changed `montreal/atlas.json` and `montreal/timetable.json` but left the index
-metadata identical, so `builtAt` was pinned back and still reads
-`2026-08-26T20:01:54.571Z` for data committed on 2026-08-27.
-
-**No user-visible data age.** `builtAt` is not rendered anywhere in `public/Transit/`.
 
 ## Contributing
 

@@ -14,7 +14,7 @@ createServer((req, res) => {
   createReadStream(file).pipe(res);
 }).listen(8080);
 
-const chrome = spawn("google-chrome", ["--headless=new", "--no-sandbox", "--remote-debugging-port=9222", "--window-size=1100,1000", "--enable-unsafe-swiftshader", "--user-data-dir=/tmp/chrome", "about:blank"], { stdio: "ignore" });
+const chrome = spawn("google-chrome", ["--headless=new", "--no-sandbox", "--remote-debugging-port=9222", "--window-size=1100,1000", "--lang=fr-CA", "--accept-lang=fr-CA", "--enable-unsafe-swiftshader", "--user-data-dir=/tmp/chrome", "about:blank"], { stdio: "ignore" });
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 let target;
 for (let i = 0; i < 40 && !target; i++) {
@@ -49,7 +49,8 @@ const click = (selector) => run(`document.querySelector(${JSON.stringify(selecto
 
 await Promise.all([send("Page.enable"), send("Runtime.enable"), send("Log.enable")]);
 await send("Emulation.setTimezoneOverride", { timezoneId: "America/Toronto" });
-await send("Emulation.setLocaleOverride", { locale: "fr-CA" });
+const { userAgent } = await send("Browser.getVersion");
+await send("Emulation.setUserAgentOverride", { userAgent, acceptLanguage: "fr-CA" });
 const t0 = Date.now();
 await send("Page.navigate", { url: "http://localhost:8080/transit/" });
 for (let i = 0; i < 60 && (await run(`document.querySelectorAll("#lines button").length`)) === 0; i++) await sleep(250);
@@ -59,13 +60,13 @@ await shot("quebec");
 await say("Québec, first view", "tool-status", "load-err", "nearby", "lines", "bikes", "gpu", "wx");
 await type("q", "Youville", "input");
 await sleep(600);
-await click("#hits button, #hits li");
+await click("#hits button");
 await sleep(1500);
 await say("Québec, a stop", "board", "due", "tool-status");
 await type("dest", "Université Laval", "input");
 await sleep(800);
 await say("Québec, destination hits", "dest-hits");
-await click("#dest-hits button, #dest-hits li");
+await click("#dest-hits button");
 await sleep(2500);
 await say("Québec, a trip", "trips");
 await shot("quebec-trip");
@@ -79,13 +80,13 @@ await sleep(1500);
 await shot("quebec-night");
 for (const city of ["montreal", "sherbrooke", "trois-rivieres"]) {
   const from = Date.now();
-  await click(`#btn-${city}`);
-  for (let i = 0; i < 80 && !(await run(`document.getElementById("btn-${city}").classList.contains("on") && document.querySelectorAll("#lines button").length > 0`)); i++) await sleep(250);
+  await click(`[data-city="${city}"]:not([data-visit])`);
+  for (let i = 0; i < 40 && !(await run(`document.querySelector('[data-city="${city}"]:not([data-visit])').classList.contains("on") && document.querySelectorAll("#lines button").length > 0`)); i++) await sleep(250);
   console.log(`\n${city} after ${Date.now() - from} ms`);
   await sleep(2500);
   await say(city, "tool-status", "load-err", "nearby", "lines");
   await click("#lines button");
-  await click("#nearby button, #nearby li");
+  await click("#nearby button");
   await sleep(1200);
   await say(`${city}, a stop and a line`, "board", "due", "map-hud");
   await shot(city);
@@ -94,6 +95,6 @@ const before = problems.length;
 await send("Page.navigate", { url: "http://localhost:8080/transit/watch.html" });
 await sleep(2000);
 console.log("\n== watch", await run("document.body.innerText.replace(/\\s+/g, ' ').slice(0, 300)"), problems.length - before);
-console.log(`\n== problems (${problems.length})\n${[...new Set(problems)].join("\n")}`);
+console.log(`\n== problems (${problems.length})\n${[...new Set(problems)].map((p) => `${problems.filter((q) => q === p).length} x ${p}`).join("\n")}`);
 chrome.kill();
 process.exit(0);

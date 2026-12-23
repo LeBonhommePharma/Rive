@@ -1218,16 +1218,7 @@ function applyTheme(mode) {
 async function loadPois() {
   const city = state.city;
   try {
-    let table = null;
-    for (const url of [new URL(`./data/${city}/pois.json`, import.meta.url), new URL("./data/pois.json", import.meta.url)]) {
-      try {
-        table = await fetchJsonLimited(url, {}, 2 * 1024 * 1024);
-        break;
-      } catch {
-        /* try the shared fallback */
-      }
-    }
-    if (!table) throw new Error("POI data unavailable");
+    const table = await fetchJsonLimited(new URL("./data/pois.json", import.meta.url), {}, 2 * 1024 * 1024);
     if (city !== state.city) return;
     const cityPlaces = (table.places || []).filter((poi) => !poi.city || poi.city === city);
     state.searchPois = cityPlaces.slice(0, 2000);
