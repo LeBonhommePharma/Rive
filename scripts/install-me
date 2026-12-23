@@ -6,7 +6,16 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LIVE="https://thebonhomme.com/transit/"
 WATCH="${LIVE}watch.html"
 DIST="$ROOT/dist/Rive.app"
+INSTALLED="$HOME/Applications/Rive.app"
+IDENTIFIER="com.thebonhomme.rive.personal"
 log() { printf '%s\n' "$*"; }
+
+# Step 2 replaces this app, so it has to be the one an earlier run of this script put there.
+if [[ -e "$INSTALLED" || -L "$INSTALLED" ]] &&
+  ! grep -qF "<key>CFBundleIdentifier</key><string>$IDENTIFIER</string>" "$INSTALLED/Contents/Info.plist" 2>/dev/null; then
+  log "$INSTALLED is another app, not the wrapper this script makes. Move or rename it, then run this again."
+  exit 1
+fi
 
 log "Rive — use every surface without the App Store"
 log "web (zero install): $LIVE"
@@ -22,13 +31,13 @@ fi
 
 # 2. Drop a double-clickable Mac wrapper in this repo (unsigned, local only).
 mkdir -p "$DIST/Contents/MacOS"
-cat > "$DIST/Contents/Info.plist" <<'PLIST'
+cat > "$DIST/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key><string>Rive</string>
-  <key>CFBundleIdentifier</key><string>com.thebonhomme.rive.personal</string>
+  <key>CFBundleIdentifier</key><string>$IDENTIFIER</string>
   <key>CFBundleName</key><string>Rive</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
@@ -46,16 +55,16 @@ log "  double-click it, or: open \"$DIST\""
 
 # Optional: put the same wrapper in ~/Applications (still unsigned, still yours).
 if mkdir -p "$HOME/Applications" 2>/dev/null; then
-  rm -rf "$HOME/Applications/Rive.app"
-  cp -R "$DIST" "$HOME/Applications/Rive.app"
-  log "also copied to $HOME/Applications/Rive.app"
+  rm -rf "$INSTALLED"
+  cp -R "$DIST" "$INSTALLED"
+  log "also copied to $INSTALLED"
 fi
 
 # 3. Native kit CLI on this Mac (SPM, no Xcode app required).
 if command -v swift >/dev/null 2>&1; then
   log ""
   log "native kit: swift run --package-path \"$ROOT/native/RiveKit\" RiveCLI url"
-  (cd "$ROOT/native/RiveKit" && swift run --skip-update RiveCLI url) || log "RiveCLI run skipped (build failed)"
+  (cd "$ROOT/native/RiveKit" && swift run RiveCLI url) || log "RiveCLI run skipped (build failed)"
 else
   log "swift not on PATH — web URL above is enough"
 fi
