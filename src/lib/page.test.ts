@@ -150,6 +150,36 @@ describe("a slow network", () => {
   });
 });
 
+describe("the public map servers", () => {
+  const asker = async (reply: () => Promise<Response>) => {
+    const page = await atDepart();
+    const sent = { count: 0 };
+    page.run("(fetch = (...of) => { sent.count += 1; return reply(...of); }, asker = overpassAsker(1000, (raw) => raw.elements))", { sent, reply });
+    return { page, sent, ask: (key: string) => page.run("asker.ask(key, 'query')", { key }) as Promise<unknown> };
+  };
+
+  it("are asked a question once", async () => {
+    const { ask, sent } = await asker(async () => new Response('{"elements":[]}'));
+    assert.equal(String(await ask("here")), "", "nothing there is an answer too");
+    assert.equal(await ask("here"), null);
+    assert.notEqual(await ask("there"), null);
+    assert.equal(sent.count, 2);
+  });
+
+  it("are left alone for a minute after they refuse", async () => {
+    let status = 429;
+    const { page, ask, sent } = await asker(async () => new Response('{"elements":[],"remark":"runtime error: timed out"}', { status }));
+    assert.equal(await ask("here"), null);
+    assert.equal(await ask("there"), null);
+    assert.equal(sent.count, 2, "each of the two servers once");
+    page.at("08:02");
+    status = 200;
+    sent.count = 0;
+    assert.equal(await ask("here"), null, "out of time is no answer");
+    assert.equal(sent.count, 2);
+  });
+});
+
 describe("one answer from the page and from the server", () => {
   it("to a time typed by hand", () => {
     const typed: Array<[string, number | null]> = [

@@ -1502,7 +1502,7 @@ async function loadCity(city, cache = "default") {
     if (!state.stop) document.getElementById("board").hidden = true;
   } else {
     state.buildings = [];
-    buildingKey = "";
+    buildingsAsker.forget();
     if (!state.selectingOrigin) {
       state.camera = {
         lon: atlas.meta.center[0],
@@ -3225,8 +3225,51 @@ function draw() {
 }
 
 let buildingTimer = 0;
-let buildingKey = "";
-let buildingAbort = null;
+/**
+ * Buildings and footways come from public servers with many others to answer.
+ * They are asked each question once, only the latest one, and after they have
+ * all refused, nothing for a minute.
+ */
+const OVERPASS_REST_MS = 60_000;
+let overpassRest = 0;
+
+function overpassAsker(maxBytes, parse) {
+  let asked = "";
+  let running = null;
+  return {
+    forget: () => (asked = ""),
+    /** The answer, or null when there is none, or not any more. */
+    async ask(key, query) {
+      if (!query || key === asked || Date.now() < overpassRest) return null;
+      running?.abort();
+      const { signal } = (running = new AbortController());
+      asked = key;
+      for (const url of BUILDING_ENDPOINTS) {
+        try {
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+            body: overpassPostBody(query),
+            signal,
+            redirect: "error",
+          });
+          const raw = res.ok ? await readJsonResponseLimited(res, maxBytes) : null;
+          if (signal.aborted) return null;
+          // A query that ran out of time comes back as a success with a remark.
+          if (raw && !raw.remark) return parse(raw);
+        } catch {
+          if (signal.aborted) return null;
+        }
+      }
+      asked = "";
+      overpassRest = Date.now() + OVERPASS_REST_MS;
+      return null;
+    },
+  };
+}
+
+const buildingsAsker = overpassAsker(6 * 1024 * 1024, (raw) => parseOverpassBuildings(raw, MOTION_BUILDING_CAP));
+const waysAsker = overpassAsker(2 * 1024 * 1024, (raw) => parseOverpassWays(raw, 64));
 
 function isMotionView() {
   return (state.here && state.here.source === "gps") || (state.camera.pitch || 0) > 0.2;
@@ -3321,7 +3364,7 @@ async function loadBuildings() {
   if (!isMotionView() && state.camera.zoom < BUILDING_ZOOM - 0.85) {
     if (state.buildings.length) {
       state.buildings = [];
-      buildingKey = "";
+      buildingsAsker.forget();
       requestDraw();
     }
     return;
@@ -3338,66 +3381,19 @@ async function loadBuildings() {
   ]
     .map((n) => Number(n).toFixed(3))
     .join(",");
-  if (key === buildingKey) return;
-  if (buildingAbort) buildingAbort.abort();
-  buildingAbort = new AbortController();
-  const query = overpassMotionQuery(center, pack.extents.loadM, pack.extents.continueM);
-  if (!query) return;
-  const body = overpassPostBody(query);
-  for (const url of BUILDING_ENDPOINTS) {
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body,
-        signal: buildingAbort.signal,
-        redirect: "error",
-      });
-      if (!res.ok) continue;
-      const parsed = parseOverpassBuildings(await readJsonResponseLimited(res, 6 * 1024 * 1024), MOTION_BUILDING_CAP);
-      if (!parsed.length) continue;
-      parsed.sort((a, b) => b.ring[0][1] - a.ring[0][1]);
-      state.buildings = parsed;
-      buildingKey = key;
-      requestDraw();
-      return;
-    } catch {
-      /* try next mirror */
-    }
-  }
+  const found = await buildingsAsker.ask(key, overpassMotionQuery(center, pack.extents.loadM, pack.extents.continueM));
+  if (!found) return;
+  state.buildings = found.sort((a, b) => b.ring[0][1] - a.ring[0][1]);
+  requestDraw();
 }
 
-let accessKey = "";
-let accessAbort = null;
 async function loadAccessWays() {
   const c = motionCenter();
   if (!Number.isFinite(c.lat) || !Number.isFinite(c.lon)) return;
-  const key = `${c.lat.toFixed(3)},${c.lon.toFixed(3)}`;
-  if (key === accessKey) return;
-  if (accessAbort) accessAbort.abort();
-  accessAbort = new AbortController();
-  const query = overpassAccessQuery(c, 700, 64);
-  if (!query) return;
-  const body = overpassPostBody(query);
-  for (const url of BUILDING_ENDPOINTS) {
-    try {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body,
-        signal: accessAbort.signal,
-        redirect: "error",
-      });
-      if (!res.ok) continue;
-      const parsed = parseOverpassWays(await readJsonResponseLimited(res, 2 * 1024 * 1024), 64);
-      state.ways = parsed;
-      accessKey = key;
-      requestDraw();
-      return;
-    } catch {
-      /* try next mirror */
-    }
-  }
+  const found = await waysAsker.ask(`${c.lat.toFixed(3)},${c.lon.toFixed(3)}`, overpassAccessQuery(c, 700, 64));
+  if (!found) return;
+  state.ways = found;
+  requestDraw();
 }
 
 function drawAccessWays(w, h) {

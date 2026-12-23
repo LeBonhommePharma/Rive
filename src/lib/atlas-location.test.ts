@@ -107,7 +107,7 @@ function withCityLoader(app: ReturnType<typeof setup>, holdQuebecAuxiliary = fal
     },
     loadRealtime: () => Promise.resolve(), loadBikes: () => Promise.resolve(),
   });
-  app.run(`let buildingKey = '';\n${loadCityCode}`);
+  app.run(`const buildingsAsker = { forget() {} };\n${loadCityCode}`);
   const complete = (city: string) => {
     const center = city === "quebec" ? [-71.2082, 46.8131] : [-73.5673, 45.5017];
     documents.get(`/Transit/data/${city}/atlas.json`)!.resolve({ meta: { center, city, zoom: 14, attribution: "fixture", build: city }, routes: [], stops: [] });
