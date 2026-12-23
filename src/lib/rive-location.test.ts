@@ -10,7 +10,7 @@ import * as search from "./search";
 import * as searchSubmit from "./search-submit";
 import * as time from "./time";
 import * as location from "./location";
-import { readJsonResponse } from "./client-http";
+import { IDLE_TIMEOUT_MS, readJsonResponse } from "./client-http";
 import * as itineraryDisplay from "./itinerary-display";
 import * as lines from "./lines";
 import * as viewportCity from "./viewport-city";
@@ -200,7 +200,11 @@ function harness(initialWidth = 1200, routes: AtlasRoute[] = [], stops: AtlasSto
       render();
     },
     defer(value: string | null) { deferredQuery = value; render(); },
-    dispose() { cleanups.forEach((cleanup) => cleanup?.()); },
+    dispose() {
+      cleanups.forEach((cleanup) => cleanup?.());
+      // Answer what a test left open: a request nobody answers holds its idle timer, and the process with it.
+      for (const request of [...plans, ...departures]) request.resolve(new Response("{}"));
+    },
   };
 }
 
@@ -270,6 +274,36 @@ describe("RiveApp location interactions", () => {
       });
     }
   }
+
+  it("shows the server's own refusal for a trip and stops planning", async (t) => {
+    const app = harness(1200, [LOCAL_ROUTE]); t.after(() => app.dispose()); await app.settle();
+    await app.click("Me localiser"); await app.act(() => app.succeed());
+    await app.type("Destination, arrêt ou ligne", DESTINATION.name); await app.click(`${DESTINATION.name}Lieu`);
+    assert.match(app.content, /Lecture des horaires…/);
+    app.plans[0].resolve(Response.json({ error: "Trop de requêtes." }, { status: 429 })); await app.settle();
+    assert.match(app.content, /Trop de requêtes\./); assert.doesNotMatch(app.content, /HTTP 429|Lecture des horaires…/);
+  });
+
+  it("stops planning and says so when the server goes silent, then ignores its late answer", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const app = harness(1200, [LOCAL_ROUTE]); t.after(() => app.dispose()); await app.settle();
+    await app.click("Me localiser"); await app.act(() => app.succeed());
+    await app.type("Destination, arrêt ou ligne", DESTINATION.name); await app.click(`${DESTINATION.name}Lieu`);
+    t.mock.timers.tick(IDLE_TIMEOUT_MS); await app.settle();
+    assert.match(app.content, /Le serveur ne répond plus/); assert.doesNotMatch(app.content, /Lecture des horaires…/);
+    app.plans[0].resolve(Response.json({ itineraries: [STALE_TRIP] })); await app.settle();
+    assert.equal(app.map.itinerary, null);
+  });
+
+  it("reports a silent timetable instead of an empty one", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const app = harness(1200, [LOCAL_ROUTE]); t.after(() => app.dispose()); await app.settle();
+    await app.act(() => (app.map.onStop as (stop: AtlasStop) => void)(STOP));
+    assert.equal(app.departures.length, 1);
+    t.mock.timers.tick(IDLE_TIMEOUT_MS); await app.settle();
+    assert.equal(app.departures[0].signal?.aborted, true);
+    assert.match(app.content, /Les horaires sont indisponibles pour le moment\./); assert.doesNotMatch(app.content, /Lecture des horaires…/);
+  });
 
   it("offers ordinary routes when no metro/800-series exists and opens their map view on phones", async (t) => {
     const app = harness(390, [LOCAL_ROUTE]); t.after(() => app.dispose()); await app.settle();
