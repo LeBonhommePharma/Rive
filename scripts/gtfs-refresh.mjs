@@ -32,6 +32,8 @@ export const EXIT_OK = 0;
 export const EXIT_FAILED = 1;
 /** An atlas was written, but at least one feed is not fresh. */
 export const EXIT_DEGRADED = 3;
+/** A feed this close to its last day, with no successor registered, turns the run red. */
+export const ENDING_ALARM_DAYS = 3;
 
 /**
  * curl flags for one official archive.
@@ -401,6 +403,10 @@ function countStaleEdges(report, feeds) {
  * nothing was built and there is no stale-edge explanation either. The
  * workflow commits whatever did refresh BEFORE it acts on a degraded code, so
  * a red run still ships the healthy cities.
+ *
+ * A feed about to run out with no successor registered is EXIT_DEGRADED too. It
+ * downloaded perfectly; its riders are days from a blank board, and only a
+ * person can go and find the agency's next file.
  */
 export function runExitCode(report) {
   if (!report || typeof report !== "object") return EXIT_FAILED;
@@ -410,10 +416,13 @@ export function runExitCode(report) {
   const staleSkips = countStaleEdges(report, feeds);
   const realFeedFailure = feeds.some((row) => row && (row.status === "fallback" || row.status === "failed"));
   const realCityFailure = skipped > 0 || cityFailures.length > 0;
+  const runningOut = (Array.isArray(report.endingFeeds) ? report.endingFeeds : []).some(
+    (row) => row && row.daysLeft <= ENDING_ALARM_DAYS,
+  );
   const built = Number(report.citiesBuilt) || 0;
-  if (!realFeedFailure && !realCityFailure && (built > 0 || staleSkips > 0)) return EXIT_OK;
+  if (!realFeedFailure && !realCityFailure && !runningOut && (built > 0 || staleSkips > 0)) return EXIT_OK;
   if (built === 0) return EXIT_FAILED;
-  if (realFeedFailure || realCityFailure) return EXIT_DEGRADED;
+  if (realFeedFailure || realCityFailure || runningOut) return EXIT_DEGRADED;
   return EXIT_OK;
 }
 
@@ -435,6 +444,7 @@ export function settleRefreshRun(report) {
     feeds: Array.isArray(report?.feeds) ? report.feeds : [],
     cityFailures,
     staleEdges,
+    endingFeeds: Array.isArray(report?.endingFeeds) ? report.endingFeeds : [],
   };
   return {
     code: runExitCode(settled),
@@ -442,6 +452,12 @@ export function settleRefreshRun(report) {
     staleEdges,
     report: settled,
   };
+}
+
+/** One line for a feed from `endingFeeds` (scripts/gtfs-coverage.mjs). */
+export function describeEndingFeed(row) {
+  const when = row.daysLeft < 0 ? `ended on ${row.coverageEnd}` : `ends on ${row.coverageEnd} (${row.daysLeft} day(s) left)`;
+  return `${when} and no later publication is registered. Add the agency's next file as \`next\` in src/lib/registry.json.`;
 }
 
 /** Markdown for $GITHUB_STEP_SUMMARY. */
@@ -479,6 +495,9 @@ export function summaryMarkdown(report, now = Date.now()) {
       "",
       `- **${row.city}** stale CDN edge skipped (not a failure): live ${row.liveDate} < committed ${row.committedDate}. The newer atlas was kept.`,
     );
+  }
+  for (const row of report.endingFeeds || []) {
+    lines.push("", `- **${row.city}/${row.feed}** ${describeEndingFeed(row)}`);
   }
   if (code === EXIT_DEGRADED) {
     lines.push(

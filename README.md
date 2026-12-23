@@ -69,6 +69,18 @@ What does hold, and is enforced in code:
   nothing, so the app returns **no departures** rather than wrong ones. The failure
   mode is silence, not a fabricated timetable.
 
+- A board that has run out for the day shows the first trip off **tomorrow's** calendar
+  (`followingServiceIndexes`, and its twin in `public/Transit/app.js`), and nothing if
+  tomorrow has none. It used to repeat today's first trip, which on 24 December promised
+  Sherbrooke a 25 December bus that does not run.
+- RTL and STTR publish each season at a new address, and the two files do not overlap.
+  `next: { from, url }` on a feed in `src/lib/registry.json` names the coming file and its
+  first day; the first refresh on or after that day switches to it. Once it has, move
+  `next.url` into `url` and drop `next`.
+- The refresh names any feed that ends within 14 days with no `next` registered, and goes
+  red from three days out (`endingFeeds`, `scripts/gtfs-coverage.mjs`). It looks at each
+  agency, because the city-wide check above lets RTL run out behind STM's later end date.
+
 What does not hold: nothing re-checks published data as time passes, and the shipped
 UI displays no "last updated" value. The served commit is recoverable from page source
 only — `publish-transit.mjs` injects `<meta name="build-sha">` into `index.html`.

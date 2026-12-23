@@ -98,10 +98,10 @@ export function formatRelative(minutesFromNow: number): string {
   return `${h} h ${m}`;
 }
 
-export function nextAfter(times: number[], now: number, wrap = true): number | null {
-  if (times.length === 0) return null;
+/** The first stored minute at or after `now`. Never wraps: tomorrow has its own calendar. */
+export function nextAfter(times: number[], now: number): number | null {
   for (const t of times) {
     if (t >= now) return t;
   }
-  return wrap ? times[0] + 1440 : null;
+  return null;
 }

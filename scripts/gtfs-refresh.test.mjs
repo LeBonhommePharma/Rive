@@ -278,6 +278,21 @@ test("exit code: any fallback, failed feed or skipped city is DEGRADED, never OK
   assert.equal(runExitCode({ citiesBuilt: 1, citiesSkipped: 1, feeds: [row("fresh")] }), EXIT_DEGRADED);
 });
 
+test("a fresh feed days from its last date is DEGRADED unless it has weeks left", () => {
+  const ending = (daysLeft) => ({
+    citiesBuilt: 4,
+    feeds: [row("fresh")],
+    cityFailures: [],
+    endingFeeds: [{ city: "montreal", feed: "rtl", coverageEnd: "20270103", daysLeft }],
+  });
+  assert.equal(settleRefreshRun(ending(11)).code, EXIT_OK);
+  assert.equal(settleRefreshRun(ending(3)).code, EXIT_DEGRADED);
+  assert.equal(settleRefreshRun(ending(-1)).code, EXIT_DEGRADED);
+  assert.deepEqual(settleRefreshRun(ending(-1)).refreshFailures, [], "the city was refreshed; nothing failed");
+  assert.match(summaryMarkdown(settleRefreshRun(ending(11)).report), /montreal\/rtl\*\* ends on 20270103 \(11 day\(s\) left\)/);
+  assert.match(summaryMarkdown(settleRefreshRun(ending(-1)).report), /ended on 20270103 and no later publication/);
+});
+
 test("exit code: nothing built is FAILED", () => {
   assert.equal(runExitCode({ citiesBuilt: 0, citiesSkipped: 4, feeds: [row("failed")] }), EXIT_FAILED);
   assert.equal(runExitCode(null), EXIT_FAILED);

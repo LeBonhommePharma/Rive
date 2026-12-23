@@ -37,6 +37,21 @@ export function activeServiceIndexes(
   return active;
 }
 
+/** The calendar of the civil day `days` away, never `days` x 24 h of milliseconds away. */
+function serviceIndexesDaysAway(
+  atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
+  date: Date,
+  days: number,
+): Set<number> {
+  const stamp = yyyymmdd(date);
+  const utcMidnight = Date.UTC(
+    Number(stamp.slice(0, 4)),
+    Number(stamp.slice(4, 6)) - 1,
+    Number(stamp.slice(6, 8)),
+  );
+  return activeServiceIndexes(atlas, new Date(utcMidnight + days * MS_DAY + MIDDAY_UTC_MS));
+}
+
 /**
  * GTFS encodes service after midnight as 24:00+ on the PREVIOUS service date
  * (reference/#stop_timestxt). A board read at 00:15 therefore has to consult
@@ -51,11 +66,36 @@ export function previousServiceIndexes(
   atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
   date: Date,
 ): Set<number> {
-  const stamp = yyyymmdd(date);
-  const utcMidnight = Date.UTC(
-    Number(stamp.slice(0, 4)),
-    Number(stamp.slice(4, 6)) - 1,
-    Number(stamp.slice(6, 8)),
-  );
-  return activeServiceIndexes(atlas, new Date(utcMidnight - MS_DAY + MIDDAY_UTC_MS));
+  return serviceIndexesDaysAway(atlas, date, -1);
+}
+
+/**
+ * Tomorrow's calendar, for the "first departure tomorrow" a board falls back to
+ * once a line has run out for the day. Tomorrow is not always a copy of today:
+ * on the evening of 24 December the next service day in Sherbrooke and
+ * Trois-Rivières has no buses at all, and a board that repeats today's first
+ * trip promises a Christmas morning bus that does not exist.
+ */
+export function followingServiceIndexes(
+  atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
+  date: Date,
+): Set<number> {
+  return serviceIndexesDaysAway(atlas, date, 1);
+}
+
+/**
+ * Days until the atlas next runs anything: 0 for today, null for nothing within
+ * `limit` days. An empty day is not an expired feed. Sherbrooke and
+ * Trois-Rivières publish 25 December and 1 January with no service at all, and
+ * Trois-Rivières adds 2 January.
+ */
+export function daysUntilService(
+  atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
+  date: Date,
+  limit = 3,
+): number | null {
+  for (let days = 0; days <= limit; days += 1) {
+    if (serviceIndexesDaysAway(atlas, date, days).size > 0) return days;
+  }
+  return null;
 }

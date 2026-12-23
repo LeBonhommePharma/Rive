@@ -4,10 +4,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import type { Atlas } from "./atlas/types";
-import { activeServiceIndexes } from "./services";
+import { daysUntilService } from "./services";
 import {
   assertCoverageIncludesToday,
   coverageEndYyyymmdd,
+  endingFeeds,
   montrealYyyymmdd,
 } from "../../scripts/gtfs-coverage.mjs";
 
@@ -45,14 +46,42 @@ describe("GTFS coverage helper", () => {
   });
 });
 
+describe("feeds about to run out", () => {
+  const today = "20261223";
+  const rows = [
+    { city: "montreal", feed: "stm", coverageEnd: "20270321" },
+    { city: "montreal", feed: "rtl", coverageEnd: "20270103" },
+    { city: "trois-rivieres", feed: "sttr", coverageEnd: "20261226" },
+  ];
+
+  it("names the second agency of a city whose first one runs for months", () => {
+    assert.deepEqual(endingFeeds(rows, today), [
+      { city: "montreal", feed: "rtl", coverageEnd: "20270103", daysLeft: 11 },
+      { city: "trois-rivieres", feed: "sttr", coverageEnd: "20261226", daysLeft: 3 },
+    ]);
+  });
+
+  it("is quiet once the next publication is registered, and loud again when that one ends", () => {
+    const registered = rows.map((row) => (row.feed === "stm" ? row : { ...row, successorFrom: "20270104" }));
+    assert.deepEqual(endingFeeds(registered, today), []);
+    assert.deepEqual(endingFeeds([{ city: "montreal", feed: "rtl", coverageEnd: "20270404" }], "20270406"), [
+      { city: "montreal", feed: "rtl", coverageEnd: "20270404", daysLeft: -2 },
+    ]);
+  });
+});
+
 describe("shipped city service for now", () => {
   const now = new Date();
   for (const city of shippedCities()) {
-    it(`${city} has at least one active service today`, () => {
+    // "Today" alone would turn Christmas into a failure: Sherbrooke and
+    // Trois-Rivières publish 25 December and 1 January with no buses at all.
+    // An expired atlas has nothing on any of these days and still fails.
+    it(`${city} runs service today or within three days`, () => {
       const atlas = JSON.parse(readFileSync(join(root, "public", "data", city, "atlas.json"), "utf8")) as Atlas;
-      assert.ok(
-        activeServiceIndexes(atlas, now).size > 0,
-        `${city} has no service on ${now.toISOString()} (coverage end ${coverageEndYyyymmdd(atlas)})`,
+      assert.notEqual(
+        daysUntilService(atlas, now),
+        null,
+        `${city} has no service from ${now.toISOString()} on (coverage end ${coverageEndYyyymmdd(atlas)})`,
       );
     });
   }

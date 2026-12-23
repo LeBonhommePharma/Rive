@@ -60,6 +60,10 @@
         {
           "agency": "RTL",
           "url": "https://gtfs.rtl-longueuil.qc.ca/archive/2026/RTL_202610291532.zip",
+          "next": {
+            "from": "20270104",
+            "url": "https://gtfs.rtl-longueuil.qc.ca/archive/2027/RTL_202611021138.zip"
+          },
           "attribution": "Horaires et parcours RTL Longueuil, données ouvertes.",
           "slug": "rtl",
           "zip": "rtl.zip",
@@ -100,6 +104,10 @@
         {
           "agency": "STTR",
           "url": "https://sttr.qc.ca/app/uploads/2026/08/sttr_aut26.zip",
+          "next": {
+            "from": "20261227",
+            "url": "https://www.donneesquebec.ca/recherche/dataset/a2d3c9de-4045-41e3-b2ea-5bb64bd8c50f/resource/71d94f75-5a36-4789-b581-a21d49dcd5f5/download/hiv27_v1.zip"
+          },
           "attribution": "Horaires et parcours STTR Trois-Rivières, données ouvertes.",
           "slug": "sttr",
           "zip": "sttr.zip",

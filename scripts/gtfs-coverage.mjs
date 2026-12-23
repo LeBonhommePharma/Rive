@@ -84,3 +84,31 @@ export function assertCoverageIncludesToday(coverageEnd, todayYyyymmdd) {
     );
   }
 }
+
+const DAY_MS = 86_400_000;
+
+function utcDay(stamp) {
+  return Date.UTC(Number(stamp.slice(0, 4)), Number(stamp.slice(4, 6)) - 1, Number(stamp.slice(6, 8)));
+}
+
+/**
+ * Feeds that run out within `withinDays` with nothing registered to follow them.
+ *
+ * `assertCoverageIncludesToday` judges a whole city by its latest date, so a
+ * second agency that has run out hides behind the first: on 2026-12-23 RTL's
+ * file ended 20270103 inside a Montréal atlas that ran to 20270321, and nothing
+ * would have said a word when Longueuil went blank. This looks at each feed.
+ *
+ * @param {Array<{city?: string, feed?: string, coverageEnd?: string, successorFrom?: string}>} feeds
+ */
+export function endingFeeds(feeds, todayYyyymmdd, withinDays = 14) {
+  const today = yyyymmddStamp(todayYyyymmdd) || montrealYyyymmdd();
+  const out = [];
+  for (const row of Array.isArray(feeds) ? feeds : []) {
+    const end = yyyymmddStamp(row?.coverageEnd);
+    if (!end || yyyymmddStamp(row.successorFrom)) continue;
+    const daysLeft = Math.round((utcDay(end) - utcDay(today)) / DAY_MS);
+    if (daysLeft <= withinDays) out.push({ city: row.city, feed: row.feed, coverageEnd: end, daysLeft });
+  }
+  return out;
+}

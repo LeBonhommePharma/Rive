@@ -610,32 +610,36 @@ function transferKeys(alight, board) {
   return keys;
 }
 
-function nextDeparture(timetable, stop, routeId, dir, now, active, carriedOver) {
+function nextDeparture(timetable, stop, routeId, dir, now, active, carriedOver, following) {
   let best = null;
+  const rows = lookupIds(stop)
+    .flatMap((id) => timetable[id] || [])
+    .filter((row) => row.r === routeId && (row.d === dir || dir == null));
+  const consider = (depart, row) => {
+    if (depart != null && (!best || depart < best.depart)) best = { depart, headsign: row.h };
+  };
+  let ranToday = false;
   for (const { services, shift } of servicePasses(active, carriedOver)) {
-    for (const id of lookupIds(stop)) {
-      for (const row of timetable[id] || []) {
-        if (row.r !== routeId) continue;
-        if (row.d !== dir && dir != null) continue;
-        if (!row.s.some((s) => services.has(s))) continue;
-        // A carried-over pass only ever contributes the agency's 24:00+ trips.
-        const times = shift === 0 ? row.t : row.t.filter((t) => t >= 1440).map((t) => t - shift);
-        const upcoming = times.filter((t) => t >= now);
-        // Only today's calendar may fall back to "first service tomorrow".
-        const depart = upcoming.length
-          ? upcoming[0]
-          : shift === 0 && times.length
-            ? times[0] + 1440
-            : null;
-        if (depart == null) continue;
-        if (!best || depart < best.depart) best = { depart, headsign: row.h };
-      }
+    for (const row of rows) {
+      if (!row.s.some((s) => services.has(s))) continue;
+      if (shift === 0 && row.t.length > 0) ranToday = true;
+      // A carried-over pass only ever contributes the agency's 24:00+ trips.
+      const times = shift === 0 ? row.t : row.t.filter((t) => t >= 1440).map((t) => t - shift);
+      consider(times.find((t) => t >= now), row);
+    }
+  }
+  // Out of trips today: the first one tomorrow comes off tomorrow's calendar.
+  if (ranToday && following) {
+    for (const row of rows) {
+      if (!row.s.some((s) => following.has(s))) continue;
+      const tomorrow = row.t.find((t) => t + 1440 >= now);
+      consider(tomorrow == null ? null : tomorrow + 1440, row);
     }
   }
   return best;
 }
 
-function planFromHere(from, destStop, now, active, carriedOver) {
+function planFromHere(from, destStop, now, active, carriedOver, following) {
   if (!state.atlas || !from || !destStop) return [];
   const routes = new Map(state.atlas.routes.map((r) => [r.id, r]));
   const poles = liveStops();
@@ -686,7 +690,7 @@ function planFromHere(from, destStop, now, active, carriedOver) {
           // Search from the minute the rider can actually be at the stop. Searching
           // from `now` and then clamping with Math.max names a boarding minute that
           // is not a scheduled departure: the chosen bus has already gone.
-          const next = nextDeparture(state.timetable, origin, route.id, dir.id, now + w1, active, carriedOver);
+          const next = nextDeparture(state.timetable, origin, route.id, dir.id, now + w1, active, carriedOver, following);
           if (!next) continue;
           const board = next.depart;
           const key = `${route.id}|${origin.id}|${dest.id}|${board}`;
@@ -810,7 +814,7 @@ function planFromHere(from, destStop, now, active, carriedOver) {
               const w1 = walk1 > 40 ? Math.max(1, Math.round(walk1 / 75)) : 0;
               // Same as the direct case: the first leg must leave at or after the
               // minute the rider can reach the stop, not at or after `now`.
-              const nextA = nextDeparture(state.timetable, origin, routeA.id, dirA.id, now + w1, active, carriedOver);
+              const nextA = nextDeparture(state.timetable, origin, routeA.id, dirA.id, now + w1, active, carriedOver, following);
               if (!nextA) continue;
               const rideA = hopSum(dirA.hops, iA, bestT.iT);
               const boardA = nextA.depart;
@@ -822,7 +826,8 @@ function planFromHere(from, destStop, now, active, carriedOver) {
                 dirB.id,
                 arriveA + minConnect,
                 active,
-                  carriedOver,
+                carriedOver,
+                following,
               );
               if (!nextB) continue;
               const rideB = hopSum(dirB.hops, bestT.jT, jB);
@@ -1038,7 +1043,7 @@ function nearbyLines(atlas, here, dest, radiusM = 1200) {
   });
 }
 
-function nextDueOnLine(atlas, timetable, here, routeId, now, active, limit = 12, carriedOver) {
+function nextDueOnLine(atlas, timetable, here, routeId, now, active, limit = 12, carriedOver, following) {
   if (!here || !routeId) return [];
   const route = atlas.routes.find((r) => r.id === routeId);
   if (!route) return [];
@@ -1046,7 +1051,7 @@ function nextDueOnLine(atlas, timetable, here, routeId, now, active, limit = 12,
   const near = nearbyStops(poles, here, 700, 16).filter((s) => (s.routes || []).includes(routeId));
   const rows = [];
   for (const stop of near) {
-    for (const row of scheduleAtStop(atlas, timetable, stop, now, active, carriedOver)) {
+    for (const row of scheduleAtStop(atlas, timetable, stop, now, active, carriedOver, following)) {
       if (row.routeId !== routeId) continue;
       rows.push({
         routeId: route.id,
@@ -1504,7 +1509,8 @@ function paintMapHud() {
   if (stop && state.atlas && state.timetable) {
     const active = activeServiceIndexes(state.atlas, new Date());
     const carriedOver = previousServiceIndexes(state.atlas, new Date());
-    const rows = scheduleAtStop(state.atlas, state.timetable, stop, now, active, carriedOver).slice(0, 3);
+    const following = followingServiceIndexes(state.atlas, new Date());
+    const rows = scheduleAtStop(state.atlas, state.timetable, stop, now, active, carriedOver, following).slice(0, 3);
     dueLine = rows.length
       ? rows.map((row) => `${row.shortName} ${formatClock(row.depart)}`).join(" · ")
       : atlasText("Aucun passage maintenant.", "No departures right now.");
@@ -1774,13 +1780,8 @@ function formatMeters(meters) {
   return `${(meters / 1000).toFixed(1)} km`;
 }
 
-/**
- * GTFS encodes service after midnight as 24:00+ on the PREVIOUS service date,
- * so a board read at 00:15 must consult yesterday's calendar too. The step
- * back is taken on the civil date: subtracting 24 h of milliseconds lands two
- * civil days back in the hour after a spring-forward.
- */
-function previousServiceIndexes(atlas, date) {
+/** The calendar of the civil day `days` away, never `days` x 24 h of milliseconds away. */
+function serviceIndexesDaysAway(atlas, date, days) {
   const stamp = yyyymmdd(date);
   const utcMidnight = Date.UTC(
     Number(stamp.slice(0, 4)),
@@ -1788,7 +1789,26 @@ function previousServiceIndexes(atlas, date) {
     Number(stamp.slice(6, 8)),
   );
   // 17:00 UTC is inside the civil day in Montréal year-round (noon EST, 13:00 EDT).
-  return activeServiceIndexes(atlas, new Date(utcMidnight - 86400000 + 17 * 3600000));
+  return activeServiceIndexes(atlas, new Date(utcMidnight + days * 86400000 + 17 * 3600000));
+}
+
+/**
+ * GTFS encodes service after midnight as 24:00+ on the PREVIOUS service date,
+ * so a board read at 00:15 must consult yesterday's calendar too. The step
+ * back is taken on the civil date: subtracting 24 h of milliseconds lands two
+ * civil days back in the hour after a spring-forward.
+ */
+function previousServiceIndexes(atlas, date) {
+  return serviceIndexesDaysAway(atlas, date, -1);
+}
+
+/**
+ * Tomorrow's calendar, for the "first departure tomorrow" a board falls back to
+ * once a line has run out. Tomorrow is not a copy of today: on the evening of
+ * 24 December, Sherbrooke and Trois-Rivières have no buses at all the next day.
+ */
+function followingServiceIndexes(atlas, date) {
+  return serviceIndexesDaysAway(atlas, date, 1);
 }
 
 /** Service-day passes. `shift` is subtracted from the stored GTFS minute. */
@@ -1828,9 +1848,23 @@ function lookupIds(stop) {
   return ids;
 }
 
-function scheduleAtStop(atlas, timetable, stop, now, active, carriedOver) {
+function scheduleAtStop(atlas, timetable, stop, now, active, carriedOver, following) {
   const routes = new Map(atlas.routes.map((r) => [r.id, r]));
   const rows = [];
+  const lineOf = (route, entry) => `${route.id}|${entry.h || route.longName}`;
+  const ranToday = new Set();
+  const stillToCome = new Set();
+  const push = (route, entry, times) => {
+    rows.push({
+      routeId: route.id,
+      shortName: route.shortName,
+      color: route.color,
+      textColor: route.textColor,
+      headsign: entry.h || route.longName,
+      depart: times[0],
+      times,
+    });
+  };
   for (const { services, shift } of servicePasses(active, carriedOver)) {
     for (const id of lookupIds(stop)) {
       for (const entry of timetable[id] || []) {
@@ -1839,24 +1873,23 @@ function scheduleAtStop(atlas, timetable, stop, now, active, carriedOver) {
         if (!route) continue;
         // A carried-over pass only ever contributes the agency's 24:00+ trips.
         const minutes = shift === 0 ? entry.t : entry.t.filter((t) => t >= 1440).map((t) => t - shift);
+        if (shift === 0 && minutes.length) ranToday.add(lineOf(route, entry));
         const upcoming = minutes.filter((t) => t >= now).slice(0, 6);
-        // Only today's calendar may fall back to "first service tomorrow".
-        const times = upcoming.length
-          ? upcoming
-          : shift === 0
-            ? minutes.slice(0, 1).map((t) => t + 1440)
-            : [];
-        if (!times.length) continue;
-        rows.push({
-          routeId: route.id,
-          shortName: route.shortName,
-          color: route.color,
-          textColor: route.textColor,
-          headsign: entry.h || route.longName,
-          depart: times[0],
-          times,
-        });
+        if (!upcoming.length) continue;
+        stillToCome.add(lineOf(route, entry));
+        push(route, entry, upcoming);
       }
+    }
+  }
+  // A line that ran today and has run out shows its first trip tomorrow, read off
+  // tomorrow's calendar. No bus tomorrow, no row.
+  for (const id of following ? lookupIds(stop) : []) {
+    for (const entry of timetable[id] || []) {
+      if (!entry.t.length || !entry.s.some((s) => following.has(s))) continue;
+      const route = routes.get(entry.r);
+      if (!route) continue;
+      const line = lineOf(route, entry);
+      if (ranToday.has(line) && !stillToCome.has(line)) push(route, entry, [entry.t[0] + 1440]);
     }
   }
   rows.sort((a, b) => a.depart - b.depart);
@@ -2121,7 +2154,8 @@ function renderDue() {
   const now = clockMinutes();
   const active = activeServiceIndexes(state.atlas, new Date());
   const carriedOver = previousServiceIndexes(state.atlas, new Date());
-  const scheduled = nextDueOnLine(state.atlas, state.timetable, boardPoint(), state.routeId, now, active, 12, carriedOver);
+  const following = followingServiceIndexes(state.atlas, new Date());
+  const scheduled = nextDueOnLine(state.atlas, state.timetable, boardPoint(), state.routeId, now, active, 12, carriedOver, following);
   const official = applyTripUpdatesToDue(scheduled, state.tripUpdates || [], now);
   const fused = fuseSelectedRoute(official[0]?.depart ?? now);
   const due = applyFusedEtaToDue(official, fused, now);
@@ -2902,7 +2936,8 @@ function pulseFromSelectedLine() {
   const now = clockMinutes();
   const active = activeServiceIndexes(state.atlas, new Date());
   const carriedOver = previousServiceIndexes(state.atlas, new Date());
-  const due = nextDueOnLine(state.atlas, state.timetable, boardPoint(), state.routeId, now, active, 12, carriedOver);
+  const following = followingServiceIndexes(state.atlas, new Date());
+  const due = nextDueOnLine(state.atlas, state.timetable, boardPoint(), state.routeId, now, active, 12, carriedOver, following);
   const first = due[0];
   const route = state.atlas.routes.find((r) => r.id === state.routeId);
   const command = livePulseFromTransit(
@@ -2926,7 +2961,8 @@ function openPlan(destStop, quiet) {
   const now = clockMinutes();
   const active = activeServiceIndexes(state.atlas, new Date());
   const carriedOver = previousServiceIndexes(state.atlas, new Date());
-  const itineraries = planFromHere(from, destStop, now, active, carriedOver);
+  const following = followingServiceIndexes(state.atlas, new Date());
+  const itineraries = planFromHere(from, destStop, now, active, carriedOver, following);
   const destHits = document.getElementById("dest-hits");
   if (destHits && !quiet) destHits.innerHTML = "";
   const keep = state.tripIndex;
@@ -2958,7 +2994,8 @@ function openStop(stop) {
   const now = clockMinutes();
   const active = activeServiceIndexes(state.atlas, new Date());
   const carriedOver = previousServiceIndexes(state.atlas, new Date());
-  const rows = scheduleAtStop(state.atlas, state.timetable, stop, now, active, carriedOver);
+  const following = followingServiceIndexes(state.atlas, new Date());
+  const rows = scheduleAtStop(state.atlas, state.timetable, stop, now, active, carriedOver, following);
   const detour = (stop.routes || []).map((routeId) => activeDetourForRoute(routeId)).find(Boolean);
   const notice = detourAlertHtml(detour, stop);
   const board = document.getElementById("board");

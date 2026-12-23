@@ -148,6 +148,9 @@ jobs:
       # days). The healthy cities were already committed above, so red here
       # means "look at this", not "nothing shipped".
       #
+      # A feed within three days of its last date, with no next file registered,
+      # is red for the same reason: only a person can go and find that file.
+      #
       # A stale CDN edge is not that failure. The committed atlas is already
       # newer, nothing was downgraded, and the job stays green. The notice
       # below is the record; refreshFailures is not.
@@ -158,7 +161,7 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync, existsSync, readFileSync } from "node:fs";
-          import { formatAge, runExitCode, summaryMarkdown } from "./scripts/gtfs-refresh.mjs";
+          import { ENDING_ALARM_DAYS, describeEndingFeed, formatAge, runExitCode, summaryMarkdown } from "./scripts/gtfs-refresh.mjs";
 
           const path = ".cache/gtfs/refresh-report.json";
           const out = process.env.GITHUB_STEP_SUMMARY;
@@ -181,6 +184,10 @@ jobs:
           }
           for (const row of report.staleEdges || []) {
             console.log(`::notice title=Stale CDN edge skipped: ${row.feed || row.city} (${row.city})::live feed_start_date ${row.liveDate} < committed atlas ${row.committedDate}. Newer atlas kept. Not a failure.`);
+          }
+          for (const row of report.endingFeeds || []) {
+            const level = row.daysLeft <= ENDING_ALARM_DAYS ? "error" : "warning";
+            console.log(`::${level} title=GTFS running out: ${row.feed} (${row.city})::${describeEndingFeed(row)}`);
           }
           const code = runExitCode(report);
           if (code !== 0) {

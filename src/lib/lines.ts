@@ -91,6 +91,8 @@ export function nextDueOnLine(
   active: Set<number>,
   limit = 12,
   detours: Detour[] = [],
+  carriedOver?: Set<number>,
+  following?: Set<number>,
 ): LineDue[] {
   if (!isFinitePoint(here) || !routeId) return [];
   const route = atlas.routes.find((item) => item.id === routeId);
@@ -105,7 +107,7 @@ export function nextDueOnLine(
     });
   const rows: LineDue[] = [];
   for (const stop of near) {
-    const pass = departuresAtStop(atlas, timetable, stop, now, active, 16).filter(
+    const pass = departuresAtStop(atlas, timetable, stop, now, active, 16, carriedOver, following).filter(
       (row) => row.routeId === routeId,
     );
     for (const row of pass) {
@@ -199,13 +201,15 @@ export function nearbyBoard(
   active: Set<number>,
   dest?: { lon: number; lat: number } | null,
   limit = 16,
+  carriedOver?: Set<number>,
+  following?: Set<number>,
 ): NearbyBoard {
   if (!isFinitePoint(here)) return { lines: [], due: [], stop: null };
   const lines = nearbyLines(atlas, here, dest);
   const near = nearbyStops(atlas.stops, here, 700, 16);
   const best = new Map<string, LineDue>();
   for (const stop of near) {
-    const pass = departuresAtStop(atlas, timetable, stop, now, active, 32);
+    const pass = departuresAtStop(atlas, timetable, stop, now, active, 32, carriedOver, following);
     for (const row of pass) {
       const key = `${row.routeId}|${fold(row.headsign)}`;
       const candidate: LineDue = {
