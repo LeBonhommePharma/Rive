@@ -27,6 +27,8 @@ export type FusedVehicle = {
 };
 
 export const PROBE_MAX_AGE_MS = 3 * 60 * 1000;
+/** How far ahead of ours a rider's clock may run. */
+export const PROBE_MAX_SKEW_MS = 30_000;
 export const PROBE_MIN_AGREE = 3;
 export const PROBE_SNAP_M = 90;
 export const PROBE_AGREE_M = 130;
@@ -94,7 +96,7 @@ export function validateProbe(raw: unknown, now?: number): ProbeSample | null {
   if (lon == null || lat == null || !Number.isFinite(at)) return null;
   if (!inServedRegion(lon, lat)) return null;
   const clock = typeof now === "number" && Number.isFinite(now) ? now : at;
-  if (clock - at > PROBE_MAX_AGE_MS || at - clock > 30_000) return null;
+  if (clock - at > PROBE_MAX_AGE_MS || at - clock > PROBE_MAX_SKEW_MS) return null;
   const routeId =
     typeof row.routeId === "string" && row.routeId.length <= PROBE_MAX_ROUTE_ID_LENGTH && row.routeId
       ? row.routeId
@@ -111,7 +113,7 @@ export function validateProbe(raw: unknown, now?: number): ProbeSample | null {
 
 export function expireProbes(store: ProbeStore, now: number): ProbeStore {
   if (!Number.isFinite(now)) return { samples: [] };
-  return { samples: store.samples.filter((s) => now - s.at <= PROBE_MAX_AGE_MS && now - s.at >= 0) };
+  return { samples: store.samples.filter((s) => now - s.at <= PROBE_MAX_AGE_MS && s.at - now <= PROBE_MAX_SKEW_MS) };
 }
 
 export function ingestProbe(store: ProbeStore, raw: unknown, now?: number): ProbeStore {
