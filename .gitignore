@@ -56,3 +56,6 @@ next-env.d.ts
 
 # Generated from the installed MapLibre version before dev/build.
 /public/maplibre/
+
+# Staged city files from an interrupted ingest (scripts/ingest-gtfs.mjs).
+public/data/*/*.json.tmp
