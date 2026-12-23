@@ -54,7 +54,7 @@ function city({ stops: places, trips, services = { daily: [DAY] }, transfers = [
     meta: { build: "fixture" },
     services: Object.keys(services),
     transfers,
-    stops: ids.map((id) => ({ id, name: id, ...where(id), agencyId: "T", parent: places[id].parent, children: places[id].children })),
+    stops: ids.map((id) => ({ id, name: id, ...where(id), agencyId: "T", parent: places[id].parent, children: places[id].children, routes: [...new Set(trips.filter(({ calls }) => calls.some(([stop]) => stop === id)).map(({ line }) => line))] })),
     routes: [...new Set(trips.map((trip) => trip.line))].map((id) => {
       const course = dirs[id];
       const line = course ? encodePolyline(course.map((stop) => [where(stop).lon, where(stop).lat])) : "";
@@ -396,6 +396,22 @@ describe("the drawing of a ride", () => {
     };
     assert.deepEqual([side("10:00"), side("10:20")], ["north", "south"]);
   });
+});
+
+it("a bus on its way to the garage is not a line, nor is one that never runs", () => {
+  const net = city({
+    stops: { A: { km: 0 }, B: { km: 5 }, Garage: { km: 9 } },
+    trips: [
+      { line: "1", calls: [["A", "10:00"], ["B", "10:20"]] },
+      { line: "In", calls: [["B", "10:20", "10:20", "no boarding"], ["Garage", "10:30", "10:30", "no boarding"]] },
+      { line: "Out", calls: [["Garage", "09:50", "09:50", "no alighting"], ["A", "10:00", "10:00", "no alighting"]] },
+      { line: "Never", calls: [["A", "11:00"], ["B", "11:20"]], service: "over" },
+    ],
+    services: { daily: [DAY], over: [] },
+  });
+  assert.deepEqual(net.atlas.routes.map((route: { id: string }) => route.id), ["1"]);
+  assert.deepEqual(net.atlas.stops.map((stop: { id: string; routes: string[] }) => `${stop.id} ${stop.routes}`), ["A 1", "B 1", "Garage "]);
+  assert.equal(net.stops.get("A"), net.atlas.stops[0], "one stop, however it is found");
 });
 
 it("two files of two different builds are not one city", () => {

@@ -101,6 +101,26 @@ function decodeRun(text) {
 }
 
 /**
+ * The atlas with only the lines a rider can take. An agency's file can list its
+ * buses on their way to and from the garage as lines too, where nobody may get
+ * on, and lines that no trip runs on.
+ */
+function withoutIdleLines(atlas, patterns) {
+  const taken = new Set(
+    patterns.flatMap(({ r, s, x = [], e = [] }) => {
+      const on = s.findIndex((_, i) => !x.includes(i));
+      return s.some((_, i) => on !== -1 && i > on && !e.includes(i)) ? [r] : [];
+    }),
+  );
+  const isTaken = (id) => taken.has(id);
+  return {
+    ...atlas,
+    routes: atlas.routes.filter((route) => isTaken(route.id)),
+    stops: atlas.stops.map((stop) => ((stop.routes ?? []).every(isTaken) ? stop : { ...stop, routes: stop.routes.filter(isTaken) })),
+  };
+}
+
+/**
  * Index one city. Cheap: lists of times are only unpacked for the lines asked about.
  * @param {any} atlas
  * @param {any} trips
@@ -108,10 +128,11 @@ function decodeRun(text) {
 export function openNetwork(atlas, trips) {
   if (trips?.v !== 1) throw new Error("unknown trips.json format");
   if (trips.build !== atlas.meta?.build) throw new MismatchedFiles();
+  const shown = withoutIdleLines(atlas, trips.patterns);
   /** @type {Map<string, Route>} */
   const routes = new Map([...(trips.routes ?? []), ...atlas.routes].map((route) => [route.id, route]));
   /** @type {Map<string, Stop>} */
-  const stops = new Map([...(trips.stopsExtra ?? []), ...atlas.stops].map((stop) => [stop.id, stop]));
+  const stops = new Map([...(trips.stopsExtra ?? []), ...shown.stops].map((stop) => [stop.id, stop]));
   /** @type {Map<string, number>} */
   const stopIndex = new Map(trips.stops.map((id, i) => [id, i]));
   const places = trips.stops.map((id) => stops.get(id));
@@ -133,7 +154,7 @@ export function openNetwork(atlas, trips) {
     };
   });
   return {
-    atlas,
+    atlas: shown,
     routes,
     stops,
     stopIds: trips.stops,

@@ -177,7 +177,7 @@ describe("hostile user input", () => {
     assert.match(src, /await Promise\.allSettled\(\[loadRealtime\(\), loadBikes\(\)\]\);/);
     assert.match(src, /async function loadRealtime/);
     assert.match(src, /parseRealtimePayload/);
-    assert.match(src, /state\.vehicles = vehicles/);
+    assert.match(src, /state\.vehicles = news\.vehicles/);
     assert.match(src, /applyDetour|state\.detours/);
     assert.match(src, /overlayWithVehicles|vehiclesOnRoute/);
     assert.match(src, /meta\.build !== state\.atlas\.meta\.build/);

@@ -583,7 +583,18 @@ function dayWord(instant = queryTime()) {
   return ["", atlasText("demain ", "tomorrow "), atlasText("après-demain ", "in two days ")][days] ?? "";
 }
 
-/** The same for a departure that the board says is not in the day it was asked about. */
+/** The time the page shows, in a sentence: "à 07:30", "demain à 07:30". */
+function whenText(clock) {
+  return `${dayWord()}${atlasText("à", "at")} ${showTime(clock, clock.now)}`;
+}
+
+/** Nothing leaves: "Aucun passage demain après 07:30." */
+function noneAfterText(clock) {
+  const time = showTime(clock, clock.now);
+  return atlasText(`Aucun passage ${dayWord()}après ${time}.`, `No departures ${dayWord()}after ${time}.`);
+}
+
+/** "demain " for a departure that the board says is not in the day it was asked about. */
 function rowDay(clock, row) {
   return row.tomorrow ? dayWord(clock.origin + row.depart * 60_000) : "";
 }
@@ -686,7 +697,10 @@ function onChosenLine(routeId) {
   return routeId === state.routeId || Boolean(chosen && other && lineOf(chosen) === lineOf(other));
 }
 
-function nearbyLines(atlas, here, dest, radiusM = 1200) {
+/** How far off a line can be and still be offered, and its departures shown. */
+const LINE_REACH_M = 1200;
+
+function nearbyLines(atlas, here, dest, radiusM = LINE_REACH_M) {
   if (!here || !Number.isFinite(here.lon) || !Number.isFinite(here.lat)) return [];
   const poles = atlas === state.atlas ? liveStops() : atlas.stops;
   const near = nearbyStops(poles, here, radiusM, 24);
@@ -728,7 +742,7 @@ function nearbyLines(atlas, here, dest, radiusM = 1200) {
 function nextDueOnLine(here, clock, limit = 12) {
   if (!here || !state.net || !state.routeId) return [];
   const isClosed = closedStops();
-  const near = nearbyStops(liveStops(), here, 700, 16).filter((stop) => (stop.routes || []).some(onChosenLine));
+  const near = nearbyStops(liveStops().filter((stop) => (stop.routes || []).some(onChosenLine)), here, LINE_REACH_M, 16);
   const rows = [];
   for (const stop of near) {
     for (const row of boardAt(state.net, stop, clock, { isClosed })) {
@@ -935,39 +949,20 @@ function parseRealtimePayload(raw) {
   return { updates, vehicles, shapes, detours };
 }
 
-const RT_URLS = {
-  quebec: [],
-  montreal: [
-    "https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates",
-    "https://api.stm.info/pub/od/gtfs-rt/ic/v2/vehiclePositions",
-  ],
-};
-
+/** What is known of the day's detours and buses, from the file published with the city's schedule. */
 async function loadRealtime() {
   const city = state.city;
-  const localUrl = new URL(`./data/${city}/realtime.json`, import.meta.url).href;
-  const urls = [localUrl, ...(RT_URLS[city] || [])];
-  let updates = [];
-  let vehicles = [];
-  let shapes = {};
-  let detours = [];
-  for (const url of urls) {
-    try {
-      const payload = await fetchJsonLimited(url, { cache: "no-store" }, 5 * 1024 * 1024);
-      const parsed = parseRealtimePayload(payload);
-      updates = updates.concat(parsed.updates).slice(0, 5000);
-      vehicles = vehicles.concat(parsed.vehicles).slice(0, 5000);
-      detours = detours.concat(parsed.detours || []).slice(0, 500);
-      Object.assign(shapes, parsed.shapes);
-    } catch {
-      /* CORS or missing feed */
-    }
+  let news = { updates: [], vehicles: [], shapes: {}, detours: [] };
+  try {
+    news = parseRealtimePayload(await fetchJsonLimited(new URL(`./data/${city}/realtime.json`, import.meta.url), { cache: "no-store" }, 5 * 1024 * 1024));
+  } catch {
+    /* The schedule stands on its own. */
   }
   if (city !== state.city) return;
-  state.tripUpdates = updates;
-  state.vehicles = vehicles;
-  state.shapePatches = shapes;
-  state.detours = detours;
+  state.tripUpdates = news.updates;
+  state.vehicles = news.vehicles;
+  state.shapePatches = news.shapes;
+  state.detours = news.detours;
 }
 
 function applyTripUpdatesToDue(due, updates, now) {
@@ -1673,7 +1668,7 @@ function renderDue() {
   }
   const clock = currentClock();
   const { now } = clock;
-  const at = `${dayWord()}${showTime(clock, now)}`;
+  const when = whenText(clock);
   const scheduled = nextDueOnLine(boardPoint(), clock);
   const official = applyTripUpdatesToDue(scheduled, state.tripUpdates || [], now);
   const fused = fuseSelectedRoute(official[0]?.depart ?? now);
@@ -1683,7 +1678,7 @@ function renderDue() {
   state.fusedVehicle = fused;
   box.hidden = false;
   if (!due.length) {
-    setHtml(box, `${notice}${title}<p class="lead">${atlasText(`Aucun passage de cette ligne à ${at} près d'ici.`, `No departures for this route at ${at} nearby.`)}</p>`);
+    setHtml(box, `${notice}${title}<p class="lead">${atlasText(`Aucun passage de cette ligne ${when} près d'ici.`, `No departures for this route ${when} nearby.`)}</p>`);
     return;
   }
   const near = originDescription(state.stop || undefined);
@@ -1697,7 +1692,7 @@ function renderDue() {
           </div>
         </div>`,
   );
-  setHtml(box, `${notice}${title}<p class="lead">${atlasText(`À ${at}, près de ${near}. Horaires officiels.`, `At ${at}, near ${near}. Official schedules.`)}</p>${rows.join("")}`);
+  setHtml(box, `${notice}${title}<p class="lead">${when[0].toUpperCase()}${when.slice(1)}${atlasText(`, près de ${near}. Horaires officiels.`, `, near ${near}. Official schedules.`)}</p>${rows.join("")}`);
 }
 
 function pickDest(destStop) {
@@ -2290,7 +2285,7 @@ function renderTrips(quiet = false) {
   box.hidden = false;
   const destName = state.dest?.name || "";
   box.innerHTML =
-    `<h2>${atlasText("Vers", "To")} ${escapeHtml(destName)}</h2><p class="lead">${atlasText("Départ depuis", "Starting from")} ${originDescription()}.</p>` +
+    `<h2>${atlasText("Vers", "To")} ${escapeHtml(destName)}</h2><p class="lead">${atlasText("Départ", "Starting")} ${state.at === null ? "" : `${whenText(currentClock())} `}${atlasText("depuis", "from")} ${originDescription()}.</p>` +
     state.trips
       .map((trip, i) => {
         const on = i === state.tripIndex ? " on" : "";
@@ -2488,7 +2483,7 @@ function openPlan(destStop, quiet) {
     if (box) {
       box.hidden = false;
       box.innerHTML = `<h2>${atlasText("Vers", "To")} ${escapeHtml(destStop.name)}</h2>
-        <p class="lead">${atlasText(`Pas de trajet à ${dayWord()}${showTime(clock, clock.now)} depuis ${originDescription()}. Choisis une ligne ou un horaire ailleurs.`, `No trip at ${dayWord()}${showTime(clock, clock.now)} from ${originDescription()}. Choose a route or check another stop’s schedule.`)}</p>`;
+        <p class="lead">${atlasText(`Pas de trajet ${whenText(clock)} depuis ${originDescription()}. Choisis une ligne ou un horaire ailleurs.`, `No trip ${whenText(clock)} from ${originDescription()}. Choose a route or check another stop’s schedule.`)}</p>`;
     }
   }
   if (!quiet) bumpSheet();
@@ -2516,11 +2511,11 @@ function openStop(stop) {
 function paintBoard(stop) {
   const clock = currentClock();
   const rows = boardAt(state.net, stop, clock, { isClosed: closedStops() });
-  const at = `${dayWord()}${showTime(clock, clock.now)}`;
+  const when = whenText(clock);
   const detour = (stop.routes || []).map((routeId) => activeDetourForRoute(routeId)).find(Boolean);
   const none = state.at === null
     ? atlasText("Aucun passage restant aujourd'hui.", "No more departures today.")
-    : atlasText(`Aucun passage après ${at}.`, `No departures after ${at}.`);
+    : noneAfterText(clock);
   const lines = rows.map(
     (row) => `<div class="row">
                 <span class="badge" style="background:${safeColor(row.color)};color:${safeColor(row.textColor, "#ffffff")}">${escapeHtml(row.shortName)}</span>
@@ -2534,7 +2529,7 @@ function paintBoard(stop) {
   setHtml(
     document.getElementById("board"),
     `<h2>${escapeHtml(stop.name)}</h2>
-    <p class="lead">${atlasText(`Passages à ${at}. Tu n'as pas besoin d'être sur le quai.`, `Departures at ${at}. You do not need to be at the stop.`)}</p>
+    <p class="lead">${atlasText(`Passages ${when}. Tu n'as pas besoin d'être sur le quai.`, `Departures ${when}. You do not need to be at the stop.`)}</p>
     ${detourAlertHtml(detour, stop)}
     ${rows.length === 0 ? `<p class="lead">${none}</p>` : lines.join("")}
     ${sourcesHtml(new Set([stop.agencyId, ...rows.map((row) => row.agencyId)]), clock.day)}
@@ -3805,10 +3800,7 @@ const atInput = document.getElementById("at");
 if (atInput) {
   atInput.addEventListener("change", () => {
     readClockInput();
-    if (state.routeId) renderDue();
-    if (state.dest) openPlan(state.dest);
-    else if (state.stop) openStop(state.stop);
-    paintMapHud();
+    repaintTimes();
   });
   atInput.addEventListener("blur", () => fillClockInput(true));
 }

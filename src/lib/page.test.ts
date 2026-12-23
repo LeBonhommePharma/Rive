@@ -60,6 +60,16 @@ describe("where a trip starts", () => {
   });
 });
 
+describe("a line that is offered", () => {
+  it("has its departures shown, however far its stop is", async () => {
+    const page = await atDepart();
+    page.run("(state.stop = null, state.here = { lon: -71.2, lat: 46.8099, source: 'manual' }, renderLines())");
+    assert.match(page.see("lines"), /1/, "1100 m away");
+    page.run("(state.routeId = 'quebec-1', renderDue())");
+    assert.match(page.see("due"), /Départ · 1[.,]1 km · 08:10/);
+  });
+});
+
 describe("a detour", () => {
   it("closes its stops to its own line, while it lasts", async () => {
     const page = await atDepart();

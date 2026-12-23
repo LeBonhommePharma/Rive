@@ -73,18 +73,26 @@ describe("a time typed in", () => {
   it("is the next time a clock shows it", async () => {
     const page = await start("10:30");
     page.type("14h30");
-    page.run("openStop(state.stop)");
     assert.match(page.see("board"), /Passages à 14:30\..*Arrivée 15:00 16:00/);
     page.type("7:30");
-    page.run("openStop(state.stop)");
-    assert.match(page.see("board"), /Passages à demain 07:30\..*Arrivée 08:00 09:00/, "this morning's 7:30 is gone");
+    assert.match(page.see("board"), /Passages demain à 07:30\..*Arrivée 08:00 09:00/, "this morning's 7:30 is gone");
   });
 
   it("tells the day after tomorrow from tomorrow", async () => {
     const page = await start("22:00");
     page.type("21:00");
-    page.run("openStop(state.stop)");
-    assert.match(page.see("board"), /Passages à demain 21:00\..*Arrivée après-demain 07:00/);
+    assert.match(page.see("board"), /Passages demain à 21:00\..*Arrivée après-demain 07:00/);
+  });
+
+  it("moves the board and the trip together, and both say it is tomorrow", async () => {
+    const page = await start("10:30");
+    page.run("(state.dest = findStop('B'), openPlan(state.dest))");
+    assert.match(page.see("trips"), /Départ depuis l’arrêt Départ\./, "now needs no saying");
+    page.type("08:30");
+    assert.match(page.see("board"), /Passages demain à 08:30\..*Arrivée 09:00 10:00/);
+    assert.match(page.see("trips"), /Départ demain à 08:30 depuis l’arrêt Départ\..*09:00/);
+    page.type("23:00");
+    assert.match(page.see("board"), /Passages à 23:00\..*Arrivée demain 07:00/);
   });
 
   it("stays put until it comes, then the page follows the clock again", async () => {

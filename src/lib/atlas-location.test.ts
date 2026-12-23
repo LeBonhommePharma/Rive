@@ -432,11 +432,11 @@ test("atlas background replanning preserves the camera and destination search wh
   for (const haveTrip of [true, false]) {
     const app = setup();
     let fitted = 0;
-    Object.assign(app.state, { net: {} });
+    Object.assign(app.state, { net: {}, at: null });
     const itineraries = haveTrip ? [{ minutes: 4, gap: 0, mix: "walk", legs: [] }] : [];
     Object.assign(app.element("trips"), { querySelectorAll: () => [] });
     Object.assign(app.context, {
-      riderPoint: () => app.state.camera, currentClock: () => ({ now: 720 }), dayWord: () => "", showTime: () => "12:00",
+      riderPoint: () => app.state.camera, currentClock: () => ({ now: 720 }), whenText: () => "à 12:00",
       currentTrip: () => null,
       planFromHere: () => itineraries, fitTrip: () => fitted++, tripMix: () => "walk",
       originDescription: () => "départ choisi", escapeHtml: (value: string) => value,
@@ -559,6 +559,7 @@ test("atlas rendered trip cards show the fastest option and the actual gap in th
   const app = setup();
   Object.assign(app.element("trips"), { querySelectorAll: () => [] });
   Object.assign(app.context, { escapeHtml, originDescription: () => "origin", tripMix: () => "walk" });
+  app.state.at = null;
   const renderer = source.slice(source.indexOf("function renderTrips("), source.indexOf("function currentTrip("));
   app.run(renderer + "state.trips = [{minutes: 5, gap: 0, legs: []}, {minutes: 8, gap: 3, legs: []}]; state.tripIndex = 0; renderTrips()");
   assert.match(app.element("trips").innerHTML, /<div class="gap">Le plus vite<\/div>/);
