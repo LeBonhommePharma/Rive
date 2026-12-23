@@ -26,14 +26,16 @@ struct AboutView: View {
         Link("Rive sur le web", destination: URL(string: "https://thebonhomme.com/transit/")!)
       }
       if let loaded = store.loaded {
-        let meta = loaded.schedule.dataset.atlas.meta
+        let meta = loaded.schedule.atlas.meta
         Section("Horaires · \(meta.name)") {
           LabeledContent("Source locale", value: sourceName(loaded.source))
-          LabeledContent("Fin de la période publiée", value: dateLabel(meta.end))
+          ForEach(loaded.schedule.agencies) { agency in
+            LabeledContent("\(agency.id), jusqu’au", value: TransitSchedule.longDate(stamp: agency.end))
+          }
           Text("Les horaires sont planifiés. Rive n’annonce pas de position de véhicule ni de retard en temps réel.")
             .font(.footnote).foregroundStyle(.secondary)
           Button("Actualiser les horaires") { Task { await store.refresh() } }.disabled(store.isRefreshing)
-          DataStatusView()
+          DataStatusView(moment: .now)
         }
         Section("Sources et attributions") {
           Text(meta.attribution).font(.footnote)
@@ -55,11 +57,6 @@ struct AboutView: View {
 
   private func sourceName(_ source: TransitDataSource) -> String {
     switch source { case .bundled: "Inclus dans l’app"; case .cached: "Dernier téléchargement"; case .network: "Actualisé pendant cette session" }
-  }
-
-  private func dateLabel(_ raw: String) -> String {
-    guard raw.count == 8 else { return raw }
-    return "\(raw.prefix(4))-\(raw.dropFirst(4).prefix(2))-\(raw.suffix(2))"
   }
 }
 

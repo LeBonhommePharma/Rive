@@ -8,7 +8,12 @@ final class TransitStore {
   private let repository: TransitRepository
   var cities: [TransitCity] = []
   var cityID = "" {
-    didSet { if !cityID.isEmpty { defaults.set(cityID, forKey: "rive.city") } }
+    didSet {
+      guard cityID != oldValue else { return }
+      loaded = nil
+      isLoading = true
+      defaults.set(cityID, forKey: "rive.city")
+    }
   }
   private(set) var loaded: LoadedTransit?
   private(set) var revision = UUID()

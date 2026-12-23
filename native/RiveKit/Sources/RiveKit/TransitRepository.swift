@@ -7,11 +7,17 @@ public enum TransitDataSource: String, Sendable {
 public struct LoadedTransit: Sendable {
   public let schedule: TransitSchedule
   public let source: TransitDataSource
+  let builtAt: String
 }
 
-/// All JSON decoding and disk I/O happen off the UI actor. A single cache file commits
-/// the atlas and timetable together, so interruption cannot leave half an update.
+/// All JSON decoding and disk I/O happen off the UI actor.
+///
+/// The app's bundle, a city's download and the server hold the same three files: index.json, which
+/// says when they were put together, and the city's atlas.json and trips.json. All three name the
+/// build they belong to, so a set that got mixed up on the way is never read.
 public actor TransitRepository {
+  private static let files = ["atlas.json", "trips.json"]
+
   private let bundledDirectory: URL
   private let cacheDirectory: URL
   private let baseURL: URL
@@ -28,57 +34,69 @@ public actor TransitRepository {
     self.session = session
   }
 
-  public func catalog() throws -> [TransitCity] {
-    let data = try Data(contentsOf: bundledDirectory.appendingPathComponent("index.json"))
-    return try JSONDecoder().decode(TransitCatalog.self, from: data).cities
-  }
+  public func catalog() throws -> [TransitCity] { try index(in: bundledDirectory).cities }
 
+  /// The later of the last download and what the app came with: an update of the app can bring
+  /// newer schedules than the ones downloaded before it.
   public func load(city: String) throws -> LoadedTransit {
     try validateCity(city)
-    if let data = try? Data(contentsOf: cacheURL(city)),
-      let cached = try? JSONDecoder().decode(TransitDataset.self, from: data),
-      (try? cached.validate(city: city)) != nil {
-      return LoadedTransit(schedule: TransitSchedule(dataset: cached), source: .cached)
+    let download = cacheDirectory.appendingPathComponent(city)
+    if let builtAt = try? index(in: download).builtAt, try builtAt > index(in: bundledDirectory).builtAt,
+      let cached = try? read(city, from: download, source: .cached) {
+      return cached
     }
-    let root = bundledDirectory.appendingPathComponent(city)
-    let dataset = try decode(atlas: Data(contentsOf: root.appendingPathComponent("atlas.json")),
-                             timetable: Data(contentsOf: root.appendingPathComponent("timetable.json")), city: city)
-    return LoadedTransit(schedule: TransitSchedule(dataset: dataset), source: .bundled)
+    return try read(city, from: bundledDirectory, source: .bundled)
   }
 
+  /// Downloads a city's schedules, unless the ones here are as recent as the server's.
   public func refresh(city: String) async throws -> LoadedTransit {
-    try validateCity(city)
-    async let atlasData = fetch(city: city, file: "atlas.json")
-    async let timetableData = fetch(city: city, file: "timetable.json")
-    let dataset = try await decode(atlas: atlasData, timetable: timetableData, city: city)
+    let held = try load(city: city)
+    let indexData = try await fetch("index.json")
+    guard try JSONDecoder().decode(TransitCatalog.self, from: indexData).builtAt > held.builtAt else { return held }
+
+    let manager = FileManager.default
+    try manager.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+    let incoming = cacheDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? manager.removeItem(at: incoming) }
+    try manager.createDirectory(at: incoming.appendingPathComponent(city), withIntermediateDirectories: true)
+    try indexData.write(to: incoming.appendingPathComponent("index.json"))
+    for file in Self.files {
+      try await fetch("\(city)/\(file)").write(to: incoming.appendingPathComponent("\(city)/\(file)"))
+    }
+    let loaded = try read(city, from: incoming, source: .network)
     try Task.checkCancellation()
-    try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-    try JSONEncoder().encode(dataset).write(to: cacheURL(city), options: .atomic)
-    return LoadedTransit(schedule: TransitSchedule(dataset: dataset), source: .network)
+    // Only a whole set that reads well takes the place of the last one.
+    let download = cacheDirectory.appendingPathComponent(city)
+    try? manager.removeItem(at: download)
+    try manager.moveItem(at: incoming, to: download)
+    return loaded
   }
 
-  private func fetch(city: String, file: String) async throws -> Data {
-    var request = URLRequest(url: baseURL.appendingPathComponent(city).appendingPathComponent(file))
+  private func fetch(_ path: String) async throws -> Data {
+    var request = URLRequest(url: baseURL.appendingPathComponent(path))
     request.timeoutInterval = 45
     request.cachePolicy = .reloadIgnoringLocalCacheData
     let (data, response) = try await session.data(for: request)
-    guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-      data.count <= 80 * 1024 * 1024 else { throw TransitDataError.unavailable }
+    guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw TransitDataError.unavailable }
     return data
   }
 
-  private func decode(atlas: Data, timetable: Data, city: String) throws -> TransitDataset {
+  private func index(in directory: URL) throws -> TransitCatalog {
+    try JSONDecoder().decode(TransitCatalog.self, from: Data(contentsOf: directory.appendingPathComponent("index.json")))
+  }
+
+  private func read(_ city: String, from directory: URL, source: TransitDataSource) throws -> LoadedTransit {
     let decoder = JSONDecoder()
-    let result = TransitDataset(atlas: try decoder.decode(TransitAtlas.self, from: atlas),
-      timetable: try decoder.decode([String: [TransitTimes]].self, from: timetable))
-    try result.validate(city: city)
-    return result
+    let index = try index(in: directory)
+    let folder = directory.appendingPathComponent(city)
+    let atlas = try decoder.decode(TransitAtlas.self, from: Data(contentsOf: folder.appendingPathComponent("atlas.json")))
+    let trips = try decoder.decode(TransitTrips.self, from: Data(contentsOf: folder.appendingPathComponent("trips.json")))
+    guard atlas.meta.city == city else { throw TransitDataError.invalidData }
+    guard index.cities.first(where: { $0.city == city })?.build == atlas.meta.build else { throw TransitDataError.mismatched }
+    return LoadedTransit(schedule: try TransitSchedule(atlas: atlas, trips: trips), source: source, builtAt: index.builtAt)
   }
 
   private func validateCity(_ city: String) throws {
-    guard !city.isEmpty, city.utf8.allSatisfy({ (97...122).contains($0) || $0 == 45 }),
-      try catalog().contains(where: { $0.city == city }) else { throw TransitDataError.invalidCity }
+    guard try catalog().contains(where: { $0.city == city }) else { throw TransitDataError.invalidCity }
   }
-
-  private func cacheURL(_ city: String) -> URL { cacheDirectory.appendingPathComponent("\(city).json") }
 }

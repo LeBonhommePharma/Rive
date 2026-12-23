@@ -1,0 +1,13 @@
+#!/bin/sh
+# Copies what the iPhone app reads of public/data into its bundle. Run by the Xcode project.
+# timetable.json stays out: it is four times the size of the rest, and the app does not read it.
+set -eu
+from="$(cd "$(dirname "$0")/.." && pwd)/public/data"
+to="$1"
+rm -rf "$to"
+mkdir -p "$to"
+cp "$from/index.json" "$to/"
+for city in "$from"/*/; do
+  mkdir "$to/$(basename "$city")"
+  cp "$city/atlas.json" "$city/trips.json" "$to/$(basename "$city")/"
+done

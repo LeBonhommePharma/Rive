@@ -75,17 +75,59 @@ enum RiveKitCheck {
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
+    let fixtures = repoRoot.appendingPathComponent("native/RiveKit/Fixtures")
+    let ville = try openCity(fixtures)
+    for (name, problem) in try differences(ville, from: fixtures.appendingPathComponent("answers.json")) {
+      check(name, problem == nil)
+      if let problem { print("    \(problem)") }
+    }
+    let hub = ville.stopsByID["hub"]!
+    let pier = ville.stopsByID["e2-other"]!
+    let december = date("2026-12-01T17:00:00.000Z")
+    check("an agency whose file is over is named", ville.missingSchedules(on: december)
+      == ["BBB n’a publié aucun horaire après le 30 novembre 2026."])
+    check("and at its own stops", ville.missingSchedules(on: december, at: pier).count == 1)
+    check("but not where another agency runs", ville.missingSchedules(on: december, at: hub).isEmpty)
+    check("nor before its last day is over", ville.missingSchedules(on: date("2026-12-01T04:59:00.000Z")).isEmpty)
+    check("an agency whose file has yet to start is named", ville.missingSchedules(on: date("2026-10-05T17:00:00.000Z"))
+      == ["BBB n’a publié aucun horaire avant le 12 octobre 2026."])
+
+    let night = date("2026-10-15T03:50:00.000Z") // Wednesday the 14th, 23:50
+    let friday = date("2026-10-16T14:00:00.000Z")
+    check("no label on the day asked about", ville.dayLabel(friday, asked: friday, now: night) == nil)
+    check("tomorrow is the day after today", ville.dayLabel(night.addingTimeInterval(1200), asked: night, now: night) == "Demain")
+    check("the day after another day is a date", ville.dayLabel(friday.addingTimeInterval(86_400), asked: friday, now: night)?.contains("17") == true)
+    check("today, asked about yesterday", ville.dayLabel(night, asked: night.addingTimeInterval(-86_400), now: night) == "Aujourd’hui")
+    check("evening reads on 24 hours", ville.clockText(night) == "23:50")
+
+    // The cities shipped with the app, and what the web page answers from the same files today.
+    let data = repoRoot.appendingPathComponent("public/data")
+    let catalog = try JSONDecoder().decode(TransitCatalog.self, from: Data(contentsOf: data.appendingPathComponent("index.json")))
+    check("the catalog lists cities", !catalog.cities.isEmpty)
+    let answers = CommandLine.arguments.dropFirst().first.map { URL(fileURLWithPath: $0) }
+    for city in catalog.cities {
+      let schedule = try openCity(data.appendingPathComponent(city.city))
+      check("\(city.city) is the build the catalog names", schedule.atlas.meta.build == city.build)
+      check("\(city.city) says how far each agency's file goes", Set(schedule.agencies.map(\.id)) == Set((city.agencies ?? []).map(\.id)))
+      check("\(city.city) finds a stop by its name", !schedule.search(schedule.stops[0].name).isEmpty)
+      guard let answers else { continue }
+      for (name, problem) in try differences(schedule, from: answers.appendingPathComponent("\(city.city).json")) {
+        check("\(city.city) \(name)", problem == nil)
+        if let problem { print("    \(problem)") }
+      }
+    }
+
     let pusherURL = repoRoot.appendingPathComponent("ios/Rive/LiveDeparturePusher.swift")
-    let pusher = try String(contentsOf: pusherURL)
+    let pusher = try String(contentsOf: pusherURL, encoding: .utf8)
     check("live pusher can end", pusher.contains("static func end"))
     check("live pusher applies web command", pusher.contains("static func apply"))
 
     let tokensSrc = try String(
-      contentsOf: repoRoot.appendingPathComponent("native/RiveKit/Sources/RiveKit/RiveTokens.swift")
+      contentsOf: repoRoot.appendingPathComponent("native/RiveKit/Sources/RiveKit/RiveTokens.swift"), encoding: .utf8
     )
     check("rive tokens sodium", tokensSrc.contains("sodium") && tokensSrc.contains("#0e7490"))
     let chromeSrc = try String(
-      contentsOf: repoRoot.appendingPathComponent("native/RiveKit/Sources/RiveKit/RiveChrome.swift")
+      contentsOf: repoRoot.appendingPathComponent("native/RiveKit/Sources/RiveKit/RiveChrome.swift"), encoding: .utf8
     )
     check("rive chrome aller", chromeSrc.contains("Aller"))
 
@@ -105,13 +147,7 @@ enum RiveKitCheck {
       check("shadeBest cpu fallback", best.backend == "cpu" && best.shades[0] > best.shades[1])
     }
 
-    let faceURL = URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .appendingPathComponent("RiveWatch/WatchPulseView.swift")
-    let face = try String(contentsOf: faceURL)
+    let face = try String(contentsOf: repoRoot.appendingPathComponent("native/RiveWatch/WatchPulseView.swift"), encoding: .utf8)
     check("watch face pulses LiveDeparture", face.contains("LiveDeparture"))
     check("watch face uses remainMinutes", face.contains("remainMinutes"))
     check("watch face uses RiveTokens", face.contains("RiveTokens"))

@@ -2,6 +2,8 @@ import Foundation
 
 /// The same published GTFS representation used by the web atlas. No web runtime is needed.
 public struct TransitCatalog: Codable, Sendable {
+  /// When this publication was put together, always as 2026-12-23T21:23:46.845Z, so later ones compare greater.
+  public let builtAt: String
   public let cities: [TransitCity]
 }
 
@@ -15,6 +17,8 @@ public struct TransitCity: Codable, Hashable, Identifiable, Sendable {
   public let attribution: String
   public let center: [Double] // longitude, latitude
   public let agencies: [TransitAgency]?
+  /// Names the set of files a city was published as. See `TransitTrips.build`.
+  public let build: String
   public var id: String { city }
 }
 
@@ -38,8 +42,10 @@ public struct TransitStop: Codable, Hashable, Identifiable, Sendable {
   public let children: [String]?
   public let aliases: [String]?
 
-  public var lookupIDs: Set<String> { Set([id] + (children ?? []) + (parent.map { [$0] } ?? [])) }
+  /// A stop's own id, its platforms, and the station it belongs to.
+  public var platformIDs: [String] { [id] + (children ?? []) + (parent.map { [$0] } ?? []) }
 
+  /// Metres, as the crow flies.
   public func distance(latitude: Double, longitude: Double) -> Double {
     let radians = Double.pi / 180
     let a = pow(sin((latitude - lat) * radians / 2), 2)
@@ -64,70 +70,31 @@ public struct TransitDirection: Codable, Hashable, Sendable {
   public let headsign: String
   public let line: String
   public let stops: [String]
-  public let hops: [Int]
 }
 
-public struct TransitCalendar: Codable, Sendable {
-  public let id: String
-  public let days: [Int]
-  public let start: String
-  public let end: String
-}
-
-public struct TransitException: Codable, Sendable {
-  public let id: String
-  public let date: String
+/// A row of transfers.txt: what the agency says of a change from one stop to another.
+public struct TransitTransfer: Codable, Sendable {
+  public let from: String
+  public let to: String
+  /// 3 when the change cannot be made.
   public let type: Int
+  /// The least time it takes. 0 when the agency gives none.
+  public let sec: Int
 }
 
 public struct TransitAtlas: Codable, Sendable {
   public let meta: TransitCity
   public let stops: [TransitStop]
   public let routes: [TransitRoute]
-  public let calendar: [TransitCalendar]
-  public let exceptions: [TransitException]
-  public let services: [String]
-}
-
-public struct TransitTimes: Codable, Sendable {
-  public let r: String
-  public let h: String
-  public let d: Int
-  public let s: [Int] // Each service shares the complete t array, not a zip of s and t.
-  public let t: [Int] // GTFS minutes may exceed 24:00.
-}
-
-public struct TransitDataset: Codable, Sendable {
-  public let atlas: TransitAtlas
-  public let timetable: [String: [TransitTimes]]
-
-  public init(atlas: TransitAtlas, timetable: [String: [TransitTimes]]) {
-    self.atlas = atlas
-    self.timetable = timetable
-  }
-
-  public func validate(city: String) throws {
-    guard atlas.meta.city == city, !atlas.stops.isEmpty, !atlas.routes.isEmpty,
-      !timetable.isEmpty, TimeZone(identifier: atlas.meta.timezone) != nil,
-      atlas.meta.center.count == 2,
-      atlas.stops.allSatisfy({ $0.lat.isFinite && $0.lon.isFinite && abs($0.lat) <= 90 && abs($0.lon) <= 180 }),
-      Set(atlas.stops.map(\.id)).count == atlas.stops.count,
-      Set(atlas.routes.map(\.id)).count == atlas.routes.count,
-      Set(atlas.services).count == atlas.services.count
-    else { throw TransitDataError.invalidData }
-    let routes = Set(atlas.routes.map(\.id))
-    guard timetable.values.joined().allSatisfy({ row in
-      routes.contains(row.r) && row.s.allSatisfy { atlas.services.indices.contains($0) }
-        && row.t.allSatisfy { $0 >= 0 && $0 <= 72 * 60 }
-    }) else { throw TransitDataError.invalidData }
-  }
+  public let transfers: [TransitTransfer]?
 }
 
 public enum TransitDataError: LocalizedError {
-  case invalidData, unavailable, invalidCity
+  case invalidData, mismatched, unavailable, invalidCity
   public var errorDescription: String? {
     switch self {
     case .invalidData: "Les données reçues sont incomplètes. Réessayez plus tard."
+    case .mismatched: "Une mise à jour des horaires est en cours de publication. Réessayez dans quelques minutes."
     case .unavailable: "Les horaires sont indisponibles. Vérifiez votre connexion et réessayez."
     case .invalidCity: "Cette ville n’est pas disponible."
     }

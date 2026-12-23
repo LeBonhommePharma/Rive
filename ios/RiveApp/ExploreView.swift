@@ -11,7 +11,6 @@ struct ExploreView: View {
     Group {
       if let schedule = store.schedule {
         AtlasExplorer(schedule: schedule, query: query, selectedStop: $selectedStop)
-          .id(store.cityID)
       } else { ScheduleUnavailableView() }
     }
     .navigationTitle("Rive")
@@ -32,7 +31,6 @@ struct ExploreView: View {
           .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Fermer") { selectedStop = nil } } }
       }
     }
-    .onChange(of: store.cityID) { _, _ in query = ""; selectedStop = nil }
   }
 }
 
@@ -49,7 +47,7 @@ private struct AtlasExplorer: View {
     self.schedule = schedule
     self.query = query
     _selectedStop = selectedStop
-    let center = schedule.dataset.atlas.meta.center
+    let center = schedule.atlas.meta.center
     let initial = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: center[1], longitude: center[0]),
                                       latitudinalMeters: 7000, longitudinalMeters: 7000)
     _region = State(initialValue: initial)
@@ -58,9 +56,10 @@ private struct AtlasExplorer: View {
 
   private var stops: [TransitStop] {
     if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return schedule.search(query) }
-    return schedule.dataset.atlas.stops.filter {
+    return schedule.stops.filter {
       abs($0.lat - region.center.latitude) < region.span.latitudeDelta / 2
         && abs($0.lon - region.center.longitude) < region.span.longitudeDelta / 2
+        && schedule.isServed($0)
     }.sorted {
       $0.distance(latitude: region.center.latitude, longitude: region.center.longitude)
         < $1.distance(latitude: region.center.latitude, longitude: region.center.longitude)
@@ -99,9 +98,9 @@ private struct AtlasExplorer: View {
         .disabled(location.isLocating)
         .accessibilityIdentifier("nearbyButton")
         if let message = location.message { Text(message).font(.footnote).foregroundStyle(.secondary) }
-        DataStatusView()
+        DataStatusView(moment: .now)
       } header: {
-        Text("\(schedule.dataset.atlas.meta.name) · Horaires publiés")
+        Text("\(schedule.atlas.meta.name) · Horaires publiés")
       }
       Section {
         if displayed.isEmpty {
