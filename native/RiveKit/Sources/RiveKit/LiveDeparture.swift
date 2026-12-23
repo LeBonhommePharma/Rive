@@ -1,14 +1,15 @@
 import Foundation
 
-/// Payload the iPhone publishes. The Watch only renders it.
+/// Payload the iPhone publishes. The Watch only renders it, often long after it was sent.
 public struct LiveDeparture: Codable, Hashable, Sendable {
   public var stopName: String
   public var city: String
   public var routeShortName: String
   public var headsign: String
   public var colorHex: String
-  public var departMinutes: Int
-  public var clocks: [String]
+  /// Instants, not minutes of the day: a saved minute does not say which day it belongs to,
+  /// and a bus that left yesterday would count down to today's.
+  public var departs: [Date]
   public var updated: Date
 
   public init(
@@ -17,8 +18,7 @@ public struct LiveDeparture: Codable, Hashable, Sendable {
     routeShortName: String,
     headsign: String,
     colorHex: String,
-    departMinutes: Int,
-    clocks: [String],
+    departs: [Date],
     updated: Date = Date()
   ) {
     self.stopName = stopName
@@ -26,47 +26,29 @@ public struct LiveDeparture: Codable, Hashable, Sendable {
     self.routeShortName = routeShortName
     self.headsign = headsign
     self.colorHex = colorHex
-    self.departMinutes = departMinutes
-    self.clocks = clocks
+    self.departs = departs
     self.updated = updated
   }
 
-  /// Minutes until the published departure, in America/Montreal wall time.
-  public func remainMinutes(
-    at date: Date,
-    timeZone: TimeZone = TimeZone(identifier: "America/Montreal") ?? .current
-  ) -> Int {
-    Self.remainMinutes(departMinutes: departMinutes, at: date, timeZone: timeZone) ?? 0
+  /// Minutes until the next departure still to come, nil when all have left. Whole clock minutes on
+  /// both sides, so that the count agrees with the times on screen.
+  public func remainMinutes(at date: Date) -> Int? {
+    departs.map { Self.minute($0) - Self.minute(date) }.filter { $0 >= 0 }.min()
   }
 
-  /// Empty or missing departs stay idle (`nil`). Never throws.
-  public static func remainMinutes(
-    departMinutes: Int?,
-    at date: Date,
-    timeZone: TimeZone = TimeZone(identifier: "America/Montreal") ?? .current
-  ) -> Int? {
-    guard let departMinutes else { return nil }
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = timeZone
-    let parts = calendar.dateComponents([.hour, .minute], from: date)
-    let now = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
-    var depart = departMinutes
-    if depart < now - 90 { depart += 1440 }
-    let wait = depart - now
-    return wait < 0 ? nil : wait
+  /// The times still to come, as a clock in Québec shows them.
+  public func clocks(at date: Date) -> [String] {
+    departs.filter { Self.minute($0) >= Self.minute(date) }.sorted().map { wallClock($0, in: Self.timeZone) }
   }
 
-  public static func remainMinutes(
-    departs: [Int],
-    at date: Date,
-    timeZone: TimeZone = TimeZone(identifier: "America/Montreal") ?? .current
-  ) -> Int? {
-    if departs.isEmpty { return nil }
-    var best: Int?
-    for depart in departs {
-      guard let wait = remainMinutes(departMinutes: depart, at: date, timeZone: timeZone) else { continue }
-      if best == nil || wait < best! { best = wait }
-    }
-    return best
-  }
+  private static let timeZone = TimeZone(identifier: "America/Montreal") ?? .current
+
+  private static func minute(_ date: Date) -> Int { Int((date.timeIntervalSince1970 / 60).rounded(.down)) }
+}
+
+/// "22:05", even on a phone set to twelve hours.
+func wallClock(_ moment: Date, in timeZone: TimeZone) -> String {
+  moment.formatted(Date.VerbatimFormatStyle(
+    format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
+    timeZone: timeZone, calendar: Calendar(identifier: .gregorian)))
 }

@@ -8,8 +8,8 @@ enum RiveKitCheck {
   static func main() throws {
     var failed = 0
 
-    func check(_ name: String, _ ok: @autoclosure () -> Bool) {
-      if ok() {
+    func check(_ name: String, _ ok: @autoclosure () throws -> Bool) rethrows {
+      if try ok() {
         print("ok  \(name)")
       } else {
         print("not ok  \(name)")
@@ -56,47 +56,18 @@ enum RiveKitCheck {
     check("model line garbage", FoundationAssist.parseModelLine("not-a-line") == nil)
     check("model line empty query", FoundationAssist.parseModelLine("quebec|schedule|") == nil)
 
+    let ten = Date(timeIntervalSince1970: 1_791_986_400) // 14 October 2026, 10:00 in Québec
     let live = LiveDeparture(
-      stopName: "Station Berri-UQAM",
-      city: "montreal",
-      routeShortName: "1",
-      headsign: "Angrignon",
-      colorHex: "#00A651",
-      departMinutes: 960,
-      clocks: ["16:00", "16:08"],
-      updated: Date(timeIntervalSince1970: 1_700_000_000)
-    )
-    let data = try JSONEncoder().encode(live)
-    let back = try JSONDecoder().decode(LiveDeparture.self, from: data)
-    check("live encode/decode equality", back == live)
-    check("live stop name", back.stopName == live.stopName)
-    check("live route", back.routeShortName == "1")
-    check("live clocks", back.clocks == ["16:00", "16:08"])
-
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "America/Montreal")!
-    var parts = DateComponents()
-    parts.year = 2026
-    parts.month = 8
-    parts.day = 18
-    parts.hour = 13
-    parts.minute = 10
-    let date = calendar.date(from: parts)!
-    let youville = LiveDeparture(
-      stopName: "D'Youville",
-      city: "quebec",
-      routeShortName: "801",
-      headsign: "Terminus Beauport",
-      colorHex: "#0071e3",
-      departMinutes: 800,
-      clocks: ["13:20"],
-      updated: Date(timeIntervalSince1970: 1_700_000_000)
-    )
-    check("watch remain minutes", youville.remainMinutes(at: date) == 10)
-    check("watch remain empty payload is idle", LiveDeparture.remainMinutes(departs: [], at: date) == nil)
-    check("watch remain missing depart is idle", LiveDeparture.remainMinutes(departMinutes: nil, at: date) == nil)
-    check("watch remain list picks soonest", LiveDeparture.remainMinutes(departs: [800, 830], at: date) == 10)
-    check("watch remain past depart is idle", LiveDeparture.remainMinutes(departMinutes: 700, at: date) == nil)
+      stopName: "D’Youville", city: "quebec", routeShortName: "801", headsign: "Terminus Beauport", colorHex: "#0071e3",
+      departs: [ten.addingTimeInterval(600), ten, ten.addingTimeInterval(1500)], updated: ten.addingTimeInterval(-300))
+    try check("live encode/decode equality", JSONDecoder().decode(LiveDeparture.self, from: JSONEncoder().encode(live)) == live)
+    check("live counts to the soonest", live.remainMinutes(at: ten.addingTimeInterval(-90)) == 2)
+    check("live clocks in order", live.clocks(at: ten) == ["10:00", "10:10", "10:25"])
+    check("live 10:00 lasts the minute", live.remainMinutes(at: ten.addingTimeInterval(59)) == 0)
+    check("live 10:00 is gone at 10:01", live.remainMinutes(at: ten.addingTimeInterval(60)) == 9)
+    check("live drops what has left", live.clocks(at: ten.addingTimeInterval(60)) == ["10:10", "10:25"])
+    check("live is idle once all have left", live.remainMinutes(at: ten.addingTimeInterval(1560)) == nil)
+    check("live does not wait for yesterday's bus", live.remainMinutes(at: ten.addingTimeInterval(86_400 - 600)) == nil)
 
     let repoRoot = URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent()
