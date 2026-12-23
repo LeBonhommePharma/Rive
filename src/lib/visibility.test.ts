@@ -7,6 +7,7 @@ import { MOTION_CORE_CAP, MOTION_FAR_CAP, MOTION_MID_CAP, overpassMotionQuery } 
 import {
   DEFAULT_VISIBILITY_M,
   MAX_VISIBILITY_M,
+  MIN_VISIBILITY_M,
   bboxSpanMeters,
   continueExtentMeters,
   loadExtentMeters,
@@ -56,6 +57,22 @@ describe("visibility load extents", () => {
       assert.ok(cont > vis, `continue ${cont} must exceed vis ${vis}`);
       assert.ok(cont > loadExtentMeters(vis));
     }
+  });
+
+  it("reads the unit from the field, so dense fog stays dense fog", () => {
+    for (const fog of [0, 24, 50, 80, 81]) {
+      assert.equal(visibilityMetersFromWeather({ visibility: fog }), MIN_VISIBILITY_M, `${fog} m`);
+      assert.equal(visibilityMetersFromWeather(weatherFromOpenMeteo({ current: { visibility: fog, weather_code: 45 } })), MIN_VISIBILITY_M);
+    }
+    assert.equal(visibilityMetersFromWeather({ visibility: 400 }), 400);
+    assert.equal(visibilityMetersFromWeather({ visibility: 14_000 }), 14_000);
+    assert.equal(visibilityMetersFromWeather({ visibilityKm: 16 }), 16_000);
+    assert.equal(visibilityMetersFromWeather({ visibility_km: 0.4 }), 400);
+    assert.equal(visibilityMetersFromWeather({ visibility: -5 }), DEFAULT_VISIBILITY_M);
+  });
+
+  it("knows weather code 0 is a clear sky", () => {
+    assert.equal(visibilityMetersFromWeather({ weatherCode: 0 }), visibilityMetersFromWeather({ weatherCode: 1 }));
   });
 
   it("uses a finite conservative default on junk weather, not a fabricated METAR", () => {

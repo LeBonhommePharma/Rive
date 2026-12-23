@@ -79,6 +79,20 @@ function stationsFromPayload(payload: unknown): Array<Record<string, unknown>> {
   return Array.isArray(stations) ? stations.filter((row): row is Record<string, unknown> => Boolean(row && typeof row === "object")) : [];
 }
 
+/** GBFS 3 names a station once per language: [{ text, language }]. Older versions give a plain string. */
+function stationName(value: unknown, id: string): string {
+  if (typeof value === "string") return value;
+  const names = (Array.isArray(value) ? value : []).filter(
+    (item): item is { text: string; language?: unknown } => Boolean(item) && typeof item.text === "string",
+  );
+  return (names.find((item) => String(item.language).startsWith("fr")) ?? names[0])?.text ?? id;
+}
+
+/** GBFS 1 writes its flags as 0 and 1, later versions as booleans. A missing flag closes nothing. */
+function isOff(flag: unknown): boolean {
+  return flag === false || flag === 0;
+}
+
 export function mergeStations(info: unknown, status: unknown, system: BikeSystem): BikeStation[] {
   const live = new Map<string, Record<string, unknown>>();
   for (const row of stationsFromPayload(status).slice(0, MAX_STATIONS)) {
@@ -90,12 +104,15 @@ export function mergeStations(info: unknown, status: unknown, system: BikeSystem
     const id = String(row.station_id ?? "").slice(0, MAX_STATION_TEXT_LENGTH);
     const pos = live.get(id);
     if (!id) continue;
-    const name = (typeof row.name === "string" ? row.name : String(row.name ?? id)).slice(0, MAX_STATION_TEXT_LENGTH);
+    const name = stationName(row.name, id).slice(0, MAX_STATION_TEXT_LENGTH);
     const lat = Number(row.lat);
     const lon = Number(row.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180 || (lat === 0 && lon === 0)) continue;
-    const bikes = Number(pos?.num_bikes_available ?? 0);
-    const docks = Number(pos?.num_docks_available ?? 0);
+    // A station closed for the winter may still count the bikes left in it.
+    const closed = isOff(pos?.is_installed);
+    // GBFS 3 renamed bikes to vehicles.
+    const bikes = closed || isOff(pos?.is_renting) ? 0 : Number(pos?.num_vehicles_available ?? pos?.num_bikes_available ?? 0);
+    const docks = closed || isOff(pos?.is_returning) ? 0 : Number(pos?.num_docks_available ?? 0);
     if (!Number.isFinite(bikes) || !Number.isFinite(docks) || bikes < 0 || docks < 0 || bikes > 100_000 || docks > 100_000) continue;
     if (bikes < 1 && docks < 1) continue;
     out.push({

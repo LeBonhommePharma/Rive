@@ -390,16 +390,20 @@ export function RiveApp() {
     setDepartures([]);
     setDeparturesBusy(true);
     try {
-      const res = await fetch(
-        `/api/departures?city=${encodeURIComponent(city)}&stop=${encodeURIComponent(stop.id)}`,
-        { signal: run.signal },
+      const data = await readJsonResponse<{ departures: Departure[] }>(
+        fetch(
+          `/api/departures?city=${encodeURIComponent(city)}&stop=${encodeURIComponent(stop.id)}`,
+          { signal: run.signal },
+        ),
+        512 * 1024,
+        { onIdle: () => run.abort() },
       );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await readJsonResponse<{ departures: Departure[] }>(res, 512 * 1024);
       if (departuresRun.current !== run) return;
       setDepartures(data.departures);
-    } catch {
-      if (departuresRun.current === run && !run.signal.aborted) {
+    } catch (error) {
+      // An abort is the rider moving on. A stall ends in an abort too, but under its own error.
+      const cancelled = error instanceof Error && error.name === "AbortError";
+      if (departuresRun.current === run && !cancelled) {
         setDepartures([]);
         setDepartureError("Les horaires sont indisponibles pour le moment.");
       }
@@ -437,14 +441,18 @@ export function RiveApp() {
     setPlanning(true);
     setPlanError("");
     try {
-      const res = await fetch("/api/plan", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ city, from: nextFrom, to: nextTo }),
-      });
-      const data = await readJsonResponse<{ itineraries?: Itinerary[]; error?: string }>(res, 4 * 1024 * 1024);
+      const request = new AbortController();
+      const data = await readJsonResponse<{ itineraries?: Itinerary[] }>(
+        fetch("/api/plan", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ city, from: nextFrom, to: nextTo }),
+          signal: request.signal,
+        }),
+        4 * 1024 * 1024,
+        { onIdle: () => request.abort() },
+      );
       if (planRun.current !== run) return;
-      if (!res.ok) throw new Error(data.error || "Planification impossible.");
       const list = data.itineraries ?? [];
       setItineraries(list);
       setChosen(list[0]?.id ?? null);
@@ -485,8 +493,8 @@ export function RiveApp() {
       const intent = await understandQuery(raw, cities as CityHint[]);
       if (intent.city && intent.city !== city && cities.some((entry) => entry.id === intent.city)) {
         // First-class city switch: load that network, then look the stop up there.
-        pendingLookup.current = intent.query;
         pickCity(intent.city, null);
+        pendingLookup.current = intent.query;
         return;
       }
       if (atlas) lookupRemoteStop(intent.query, atlas);
@@ -510,6 +518,8 @@ export function RiveApp() {
 
   function pickCity(next: CityId, nextVisit: CityVisit | null) {
     ++planRun.current;
+    // A lookup waiting for another city's network must not run on this one's.
+    pendingLookup.current = null;
     cancelLocation();
     departuresRun.current?.abort();
     setPlanning(false);
@@ -571,6 +581,7 @@ export function RiveApp() {
     const availableCity = cities.find((entry) => entry.id === detected);
     let note = "";
     if (availableCity && detected !== city) {
+      pendingLookup.current = null;
       setAtlas(null);
       setPois([]);
       setCity(availableCity.id);

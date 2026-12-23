@@ -21,8 +21,6 @@ const MTL = { lat: 45.5017, lon: -73.5673 };
 
 type Hor = { azimuth: number; altitude: number };
 type Body = Hor & { source: "sun" | "moon" };
-type RiseSet = { rise: Date | null; set: Date | null };
-type Vec3 = { x: number; y: number; z: number };
 
 type CelestialApi = {
   sunAzAlt: typeof sunAzAlt;

@@ -9,7 +9,7 @@ import { overpassAccessQuery, parseOverpassWays } from "./buildings";
 import { daytimeClock } from "./clock";
 import { haversineMeters, roadMinutes, walkMinutes } from "./geo";
 import { planTrip } from "./planner";
-import { firstStopFromQuery, placeFromStop, searchAtlas } from "./search";
+import { placeFromStop, searchAtlas } from "./search";
 import { activeServiceIndexes } from "./services";
 import { minutesOfDay } from "./time";
 import { TRIP_ROAD_FILTER, TRIP_ROAD_PAINT, TRIP_TRANSIT_FILTER, TRIP_WALK_FILTER, itineraryCollection } from "./map-legs";

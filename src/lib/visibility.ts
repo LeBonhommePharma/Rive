@@ -39,22 +39,25 @@ function clamp(n: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, n));
 }
 
-function asFinitePositive(value: unknown): number | null {
+/** Zero counts: it is a visibility (a whiteout) and a weather code (clear sky). */
+function asFiniteNonNegative(value: unknown): number | null {
   const n = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
-  if (!Number.isFinite(n) || n <= 0) return null;
+  if (!Number.isFinite(n) || n < 0) return null;
   return n;
 }
 
+/**
+ * The field's name gives the unit, never the size of the value: a bare
+ * `visibility` is Open-Meteo's, in metres, and 50 of those are dense fog.
+ */
 function readVisibilityM(row: unknown): number | null {
   if (!row || typeof row !== "object") return null;
   const o = row as Record<string, unknown>;
-  const meters = asFinitePositive(o.visibilityM) ?? asFinitePositive(o.visibility_m);
-  if (meters != null && meters <= 50_000) return clamp(meters, MIN_VISIBILITY_M, MAX_VISIBILITY_M);
-  const vis = asFinitePositive(o.visibility);
-  if (vis != null && vis <= 50_000) {
-    return clamp(vis > 80 ? vis : vis * 1000, MIN_VISIBILITY_M, MAX_VISIBILITY_M);
+  for (const value of [o.visibilityM, o.visibility_m, o.visibility]) {
+    const meters = asFiniteNonNegative(value);
+    if (meters != null && meters <= 50_000) return clamp(meters, MIN_VISIBILITY_M, MAX_VISIBILITY_M);
   }
-  const km = asFinitePositive(o.visibilityKm) ?? asFinitePositive(o.visibility_km);
+  const km = asFiniteNonNegative(o.visibilityKm) ?? asFiniteNonNegative(o.visibility_km);
   if (km != null && km <= 50) return clamp(km * 1000, MIN_VISIBILITY_M, MAX_VISIBILITY_M);
   return null;
 }
@@ -62,7 +65,7 @@ function readVisibilityM(row: unknown): number | null {
 function conditionVisibilityM(row: unknown): number | null {
   if (!row || typeof row !== "object") return null;
   const o = row as Record<string, unknown>;
-  const code = asFinitePositive(o.weatherCode ?? o.weather_code);
+  const code = asFiniteNonNegative(o.weatherCode ?? o.weather_code);
   if (code != null) {
     const c = Math.round(code);
     if (c === 45 || c === 48) return 400;

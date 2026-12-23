@@ -1,15 +1,28 @@
-/** Minutes until the next published depart. Empty / garbage → null, never throws. */
+const MINUTE_MS = 60_000;
 
-export function remainMinutes(departs: unknown, now: number): number | null {
-  if (!Number.isFinite(now)) return null;
+/**
+ * Minutes until the next depart still to come, or null when there is none.
+ * Empty / garbage → null, never throws.
+ *
+ * `now` sets the scale of `departs`:
+ *
+ *   a number — both are minutes of one service day. The planner writes a trip
+ *              past midnight as 1440 and up, so a smaller number is a bus that
+ *              has left, never tomorrow's: tomorrow has its own calendar.
+ *   a Date   — departs are instants, in epoch milliseconds. Anything read later
+ *              than it was written needs this, because a saved minute does not
+ *              say which day it belongs to.
+ */
+export function remainMinutes(departs: unknown, now: number | Date): number | null {
+  // Whole clock minutes on both sides, so the count agrees with the times on screen.
+  const minuteOf = (value: number) => (now instanceof Date ? Math.floor(value / MINUTE_MS) : value);
+  const current = minuteOf(Number(now));
+  if (!Number.isFinite(current)) return null;
   const list = Array.isArray(departs) ? departs.slice(0, 16) : [];
   let best: number | null = null;
   for (const raw of list) {
-    let t = typeof raw === "number" ? raw : Number(raw);
-    if (!Number.isFinite(t)) continue;
-    if (t < now - 90) t += 1440;
-    const wait = t - now;
-    if (wait < 0) continue;
+    const wait = minuteOf(Number(raw)) - current;
+    if (!Number.isFinite(wait) || wait < 0) continue;
     if (best == null || wait < best) best = wait;
   }
   return best;

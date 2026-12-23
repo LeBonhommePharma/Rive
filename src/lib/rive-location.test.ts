@@ -10,7 +10,7 @@ import * as search from "./search";
 import * as searchSubmit from "./search-submit";
 import * as time from "./time";
 import * as location from "./location";
-import { readJsonResponse } from "./client-http";
+import { IDLE_TIMEOUT_MS, readJsonResponse } from "./client-http";
 import * as itineraryDisplay from "./itinerary-display";
 import * as lines from "./lines";
 import * as viewportCity from "./viewport-city";
@@ -37,7 +37,7 @@ function text(node: unknown): string {
 }
 
 /** Real app handlers/helpers, with deterministic rendering and network boundaries. */
-function harness(initialWidth = 1200, routes: AtlasRoute[] = [], stops: AtlasStop[] = []) {
+function harness(initialWidth = 1200, routes: AtlasRoute[] = [], stops: AtlasStop[] = [], download: (url: string) => Promise<void> = async () => {}) {
   let cursor = 0, dirty = false;
   let deferredQuery: string | null = null;
   const slots = new Map<number, unknown>(), dependencies = new Map<number, unknown[]>();
@@ -107,6 +107,7 @@ function harness(initialWidth = 1200, routes: AtlasRoute[] = [], stops: AtlasSto
     if (url === "/data/index.json") return { cities: [] };
     if (url.endsWith("pois.json")) return { places: [DESTINATION, ALTERNATIVE] };
     const city = url.split("/")[2];
+    await download(url);
     return { meta: { city, center: [-71.2, 46.8], zoom: 12 }, routes, stops };
   };
   const modules: Record<string, unknown> = {
@@ -162,6 +163,9 @@ function harness(initialWidth = 1200, routes: AtlasRoute[] = [], stops: AtlasSto
     const node = button(label); assert.ok(!node.props.disabled, `${label} must be enabled`);
     await act(() => (node.props.onClick as () => void)());
   }
+  async function submit() {
+    await act(() => (find((node) => node.type === "form").props.onSubmit as (event: unknown) => void)({ preventDefault() {} }));
+  }
   async function skipToSearch() {
     let prevented = false;
     await act(() => (find((node) => node.type === "a" && node.props.className === "skip-link").props.onClick as (event: unknown) => void)({ preventDefault() { prevented = true; } }));
@@ -185,7 +189,7 @@ function harness(initialWidth = 1200, routes: AtlasRoute[] = [], stops: AtlasSto
   }
   function fail(code: number, index = calls.length - 1) { calls[index].error?.({ code, message: "test browser failure" } as GeolocationPositionError); }
   render();
-  return { calls, signals, plans, departures, settle, act, click, skipToSearch, type, key, succeed, fail, input,
+  return { calls, signals, plans, departures, settle, act, click, submit, skipToSearch, type, key, succeed, fail, input,
     get map() { return find((node) => node.type === "MapView").props; }, get content() { return text(tree); },
     get results() { return nodes(tree).filter((node) => node.type === "ul" && node.props["aria-label"] === "Résultats de recherche").map(text); },
     get resultNames() { return nodes(tree).filter((node) => node.type === "ul" && node.props["aria-label"] === "Résultats de recherche").flatMap((list) => nodes(list).filter((node) => node.type === "button").map(text)); },
@@ -200,7 +204,11 @@ function harness(initialWidth = 1200, routes: AtlasRoute[] = [], stops: AtlasSto
       render();
     },
     defer(value: string | null) { deferredQuery = value; render(); },
-    dispose() { cleanups.forEach((cleanup) => cleanup?.()); },
+    dispose() {
+      cleanups.forEach((cleanup) => cleanup?.());
+      // Answer what a test left open: a request nobody answers holds its idle timer, and the process with it.
+      for (const request of [...plans, ...departures]) request.resolve(new Response("{}"));
+    },
   };
 }
 
@@ -270,6 +278,56 @@ describe("RiveApp location interactions", () => {
       });
     }
   }
+
+  it("shows the server's own refusal for a trip and stops planning", async (t) => {
+    const app = harness(1200, [LOCAL_ROUTE]); t.after(() => app.dispose()); await app.settle();
+    await app.click("Me localiser"); await app.act(() => app.succeed());
+    await app.type("Destination, arrêt ou ligne", DESTINATION.name); await app.click(`${DESTINATION.name}Lieu`);
+    assert.match(app.content, /Lecture des horaires…/);
+    app.plans[0].resolve(Response.json({ error: "Trop de requêtes." }, { status: 429 })); await app.settle();
+    assert.match(app.content, /Trop de requêtes\./); assert.doesNotMatch(app.content, /HTTP 429|Lecture des horaires…/);
+  });
+
+  it("stops planning and says so when the server goes silent, then ignores its late answer", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const app = harness(1200, [LOCAL_ROUTE]); t.after(() => app.dispose()); await app.settle();
+    await app.click("Me localiser"); await app.act(() => app.succeed());
+    await app.type("Destination, arrêt ou ligne", DESTINATION.name); await app.click(`${DESTINATION.name}Lieu`);
+    t.mock.timers.tick(IDLE_TIMEOUT_MS); await app.settle();
+    assert.match(app.content, /Le serveur ne répond plus/); assert.doesNotMatch(app.content, /Lecture des horaires…/);
+    app.plans[0].resolve(Response.json({ itineraries: [STALE_TRIP] })); await app.settle();
+    assert.equal(app.map.itinerary, null);
+  });
+
+  it("reports a silent timetable instead of an empty one", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const app = harness(1200, [LOCAL_ROUTE]); t.after(() => app.dispose()); await app.settle();
+    await app.act(() => (app.map.onStop as (stop: AtlasStop) => void)(STOP));
+    assert.equal(app.departures.length, 1);
+    t.mock.timers.tick(IDLE_TIMEOUT_MS); await app.settle();
+    assert.equal(app.departures[0].signal?.aborted, true);
+    assert.match(app.content, /Les horaires sont indisponibles pour le moment\./); assert.doesNotMatch(app.content, /Lecture des horaires…/);
+  });
+
+  it("drops a search that was waiting for another city when the rider picks a different one", async (t) => {
+    let deliverMontreal = () => {};
+    const app = harness(1200, [LOCAL_ROUTE], [STOP], (url) => url.includes("/montreal/")
+      ? new Promise((resolve) => { deliverMontreal = resolve; }) : Promise.resolve());
+    t.after(() => app.dispose()); await app.settle();
+    await app.type("Destination, arrêt ou ligne", "Arrêt témoin Montréal"); await app.submit();
+    assert.equal(app.map.city, "montreal"); assert.equal(app.map.atlas, null, "Montréal is still downloading");
+    await app.click("Sherbrooke");
+    assert.equal(app.map.city, "sherbrooke"); assert.notEqual(app.map.atlas, null);
+    assert.equal(app.map.selectedStop, null, "The Montréal search must not open a stop in Sherbrooke");
+    await app.act(() => deliverMontreal());
+    assert.equal(app.map.selectedStop, null);
+  });
+
+  it("finishes a search that named another city once that city has loaded", async (t) => {
+    const app = harness(1200, [LOCAL_ROUTE], [STOP]); t.after(() => app.dispose()); await app.settle();
+    await app.type("Destination, arrêt ou ligne", "Arrêt témoin Montréal"); await app.submit();
+    assert.equal(app.map.city, "montreal"); assert.equal((app.map.selectedStop as Props).id, STOP.id);
+  });
 
   it("offers ordinary routes when no metro/800-series exists and opens their map view on phones", async (t) => {
     const app = harness(390, [LOCAL_ROUTE]); t.after(() => app.dispose()); await app.settle();

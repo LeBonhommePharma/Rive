@@ -235,7 +235,7 @@ describe("nearby and cities HTTP", () => {
   });
 
   it("lists shipped cities and the GTFS registry with no paywall copy", async () => {
-    const res = await citiesGet(new Request("http://rive.test/api/cities"));
+    const res = await citiesGet();
     const { status, body } = await readJson(res);
     assert.equal(status, 200);
     const shipped = body.shipped as string[];

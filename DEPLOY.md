@@ -35,7 +35,7 @@ The Next.js app is **not** published. `next build` output never reaches the site
 ```
 push to main (this repo)
    └─ .github/workflows/deploy.yml
-        Gate A  npm test          162/162
+        Gate A  npm test          every test passes
         Gate B  compose + verify artifact
         └─ repository_dispatch ─────────────┐   (needs APEX_DISPATCH_TOKEN)
                                             ▼
@@ -99,15 +99,13 @@ publish cannot silently take down the other 81 routes.
 
 ## Why the gate is `npm test` and not `npm run build`
 
-`npm run build` is **red on `main`** — 10 pre-existing TypeScript errors:
-nine in `src/lib/*.test.ts` and one in `src/lib/webgpu.ts` (`TS2722`). They are
-not introduced by this pipeline, they are **not fixed** here, and they are
-**not suppressed** — no `|| true` anywhere.
+`next build` output is not what gets published, so it is not a gate on this
+deploy. `.github/workflows/ci.yml` runs `tsc --noEmit`, `eslint` and the whole
+suite on every pull request and every push to `main`. Nothing runs
+`npm run build` itself. The meaningful gate here is `npm test`:
 
-They are simply not a gate on this deploy, because `next build` output is not
-what gets published. The meaningful gate is `npm test`:
-
-- it is fully green — 162 tests, 49 suites, 0 failures;
+- every test must pass, and a run that finds no tests is red. The count is
+  reported in the job summary rather than written down here;
 - it imports the **shipped static modules directly** (`src/lib/rive.test.ts`
   imports `../../public/Transit/rive-kit.js` and `bikes.js`), so it exercises
   the exact bytes the workflow publishes.
@@ -117,8 +115,7 @@ Gate B adds artifact integrity on top: every shipped `.json` must parse,
 markers `tool-status`, `load-err`, `class="cities panel"`, `--metro-edge`, and
 must **not** contain the superseded `role="tablist"` or `#0f172a`.
 
-To make `next build` a gate, fix those 10 errors and add the step. Do not add
-it with `|| true`.
+To make `next build` a gate, add the step. Do not add it with `|| true`.
 
 ## Publishing
 
@@ -137,7 +134,24 @@ feeds listed in `src/lib/registry.json`, commits only semantic data changes,
 and dispatches `deploy.yml` explicitly because a commit made with
 `GITHUB_TOKEN` does not start another workflow by itself.
 
-The workflow is idempotent: if the composed tree already equals `transit/`, it
+`scripts/push-atlas.mjs` commits and pushes. If something else landed on `main`
+during the ingest, it rebases the data commit and pushes again, up to five
+times. If that something changed `public/data`, it fails instead of overwriting
+it, and the next refresh starts from the new data.
+
+The last good archives live in the Actions cache. `scripts/gtfs-archives.mjs`
+decides what may be saved, because only the newest entry is ever restored:
+
+| the run ends with | saved as |
+| --- | --- |
+| every registered feed's archive | `gtfs-archives-…` |
+| everything a `gtfs-archives-` entry gave it, and something newer | `gtfs-archives-…` |
+| some feeds, after a restore that found nothing | `gtfs-partial-…`, restored only when no `gtfs-archives-` entry exists |
+| nothing new, nothing at all, or fewer archives than it restored | not saved |
+
+A fire drill saves nothing and pushes nothing.
+
+The publish workflow is idempotent: if the composed tree already equals `transit/`, it
 records "already in sync" and exits green without a commit. Re-running is safe.
 `concurrency: publish-transit` with `cancel-in-progress: false` prevents two
 publishes interleaving, and lets an in-flight one finish or roll itself back.
@@ -169,6 +183,7 @@ Publish /transit → Run workflow → `ref: <good Transit sha>`.
 | Gate C times out, stamp absent | apex `pages.yml` did not run or failed | check apex Actions; the auto-revert has already restored the old build |
 | Gate C: stamp ok, sha256 differs | something rewrote the bytes after build | compare `curl -s <url> \| shasum -a 256` to the run's `index-sha256` |
 | Gate D red | a non-`/transit` route broke | almost certainly unrelated to this pipeline; check apex `pages.yml` |
+| Refresh red, "Refreshed data not pushed" | `main` changed `public/data` during the ingest, or refused five pushes; the message says which | run **Refresh official GTFS** again; nothing was overwritten |
 | Transit `publish` job warns, "Immediate publish skipped" | the optional instant-trigger secret is absent | either add it (below) or wait for the cron — see the cadence note |
 
 ## The one optional secret
