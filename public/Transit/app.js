@@ -572,6 +572,44 @@ function connectorWalk(alight, board, waitMinutes) {
   };
 }
 
+/**
+ * `transfers.txt` is parsed by the ingest and shipped in `atlas.transfers`
+ * (745 rows for Québec, 361 for Sherbrooke at ccbb91e). This page read none of
+ * them: the connection below was a flat 2 minutes, so a pair the agency
+ * declares as needing 5 or 7 minutes got a plan the rider cannot make, and a
+ * pair marked `transfer_type=3` (not possible) was still offered.
+ *
+ * `src/lib/planner.ts` carries the same rules for /api/plan. Keep the two in
+ * step: this file is what riders load.
+ */
+let transferRulesFor = null;
+function transferRules() {
+  const atlas = state.atlas;
+  if (!atlas) return { minMinutes: new Map(), forbidden: new Set() };
+  if (transferRulesFor && transferRulesFor.atlas === atlas) return transferRulesFor.rules;
+  const minMinutes = new Map();
+  const forbidden = new Set();
+  for (const row of atlas.transfers || []) {
+    if (!row || typeof row.from !== "string" || typeof row.to !== "string") continue;
+    const key = `${row.from}|${row.to}`;
+    if (Number(row.type) === 3) forbidden.add(key);
+    if (Number.isFinite(Number(row.sec)) && Number(row.sec) > 0) {
+      // Round up: 90 s is two minutes of a rider's day, not one.
+      const minutes = Math.ceil(Number(row.sec) / 60);
+      minMinutes.set(key, Math.max(minMinutes.get(key) || 0, minutes));
+    }
+  }
+  const rules = { minMinutes, forbidden };
+  transferRulesFor = { atlas, rules };
+  return rules;
+}
+
+function transferKeys(alight, board) {
+  const keys = [];
+  for (const a of lookupIds(alight)) for (const b of lookupIds(board)) keys.push(`${a}|${b}`);
+  return keys;
+}
+
 function nextDeparture(timetable, stop, routeId, dir, now, active, carriedOver) {
   let best = null;
   for (const { services, shift } of servicePasses(active, carriedOver)) {
@@ -761,6 +799,13 @@ function planFromHere(from, destStop, now, active, carriedOver) {
                 }
               }
               if (!bestT) continue;
+              // app.js declares its own boardStop further down this block, so this
+              // reads the pair straight off bestT.
+              const xferRules = transferRules();
+              const xferKeys = transferKeys(bestT.stop, bestT.walkTo || bestT.stop);
+              if (xferKeys.some((key) => xferRules.forbidden.has(key))) continue;
+              // The agency's own minimum, where it declares one; 2 min otherwise.
+              const minConnect = Math.max(2, ...xferKeys.map((key) => xferRules.minMinutes.get(key) || 0));
               const walk1 = haversineMeters(from, origin);
               const w1 = walk1 > 40 ? Math.max(1, Math.round(walk1 / 75)) : 0;
               // Same as the direct case: the first leg must leave at or after the
@@ -775,13 +820,13 @@ function planFromHere(from, destStop, now, active, carriedOver) {
                 bestT.walkTo || bestT.stop,
                 routeB.id,
                 dirB.id,
-                arriveA + 2,
+                arriveA + minConnect,
                 active,
                   carriedOver,
               );
               if (!nextB) continue;
               const rideB = hopSum(dirB.hops, bestT.jT, jB);
-              const boardB = Math.max(arriveA + 2, nextB.depart);
+              const boardB = Math.max(arriveA + minConnect, nextB.depart);
               const arriveB = boardB + rideB;
               const walk2 = haversineMeters(dest, destStop);
               const w2 = walk2 > 40 ? Math.max(1, Math.round(walk2 / 75)) : 0;
