@@ -20,7 +20,7 @@ import {
   parseResponseHeaders,
   trajectoryPublicationDecision,
 } from "../../scripts/gtfs-refresh.mjs";
-import type { Atlas, Timetable } from "./atlas/types";
+import type { Atlas, RouteDir, Timetable } from "./atlas/types";
 import { decodePolyline } from "./geo";
 import { activeServiceIndexes } from "./services";
 
@@ -376,7 +376,7 @@ describe("RTC route 807 live GTFS trajectories", () => {
           assert.equal(new Set(sequences).size, sequences.length, `shape ${pattern.shapeId} repeats shape_pt_sequence`);
           const official = ordered.map((point) => [point.lon, point.lat] as [number, number]);
           const encoded = encodePolyline(official);
-          const dir = route.dirs.find((item) => item.stops.join("\n") === pattern.stops.join("\n"));
+          const dir: RouteDir | undefined = route.dirs.find((item) => item.stops.join("\n") === pattern.stops.join("\n"));
           assert.ok(
             dir,
             `Rive has no 807 direction with the live stop sequence of ${pattern.shapeId} (${pattern.stops[0]} -> ${pattern.stops.at(-1)}, ${pattern.stops.length} stops)`,
