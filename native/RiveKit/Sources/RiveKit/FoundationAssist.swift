@@ -26,15 +26,9 @@ public enum FoundationAssist {
     if folded.contains("trois-rivi") || folded.contains("trois rivi") || folded.contains("sttr") {
       city = "trois-rivieres"
     }
-    let kind =
-      folded.contains("vers")
-        || folded.contains("to ")
-        || folded.contains("from ")
-        || folded.contains("trajet")
-        || folded.contains("itineraire")
-        || folded.contains("itinéraire")
-        || folded.contains("itinerary")
-      ? "plan" : "schedule"
+    // Whole words: there is a "vers" in "Université" and in "Traverse".
+    let plan: Set<Substring> = ["vers", "to", "from", "trajet", "itineraire", "itinéraire", "itinerary"]
+    let kind = plan.isDisjoint(with: folded.split { !$0.isLetter }) ? "schedule" : "plan"
     return TransitIntent(
       city: city,
       stopQuery: text.trimmingCharacters(in: .whitespacesAndNewlines),

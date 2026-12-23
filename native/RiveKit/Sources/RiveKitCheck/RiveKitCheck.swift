@@ -33,12 +33,14 @@ enum RiveKitCheck {
 
     let levis = FoundationAssist.parseLocally("horaire Traverse Lévis")
     check("parse levis maps to quebec", levis.city == "quebec")
+    check("parse traverse is not a trip", levis.kind == "schedule")
     let laval = FoundationAssist.parseLocally("horaire Montmorency stlaval")
     check("parse stlaval maps to montreal", laval.city == "montreal")
     let longueuil = FoundationAssist.parseLocally("horaire Terminus Longueuil")
     check("parse longueuil maps to montreal", longueuil.city == "montreal")
     let sherbrooke = FoundationAssist.parseLocally("horaire Université de Sherbrooke")
     check("parse sherbrooke city", sherbrooke.city == "sherbrooke")
+    check("parse université is not a trip", sherbrooke.kind == "schedule")
     let trois = FoundationAssist.parseLocally("horaire Terminus UQTR Trois-Rivières")
     check("parse trois-rivieres city", trois.city == "trois-rivieres")
 
