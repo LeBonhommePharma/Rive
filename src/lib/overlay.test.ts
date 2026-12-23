@@ -10,7 +10,6 @@ import { parseClock24 } from "./time";
 import type { Atlas, Timetable } from "./atlas/types";
 import { daytimeClock } from "./clock";
 import { activeServiceIndexes } from "./services";
-import { minutesOfDay } from "./time";
 
 function loadCity(city: string): { atlas: Atlas; timetable: Timetable } {
   const root = join(process.cwd(), "public", "data", city);
@@ -333,7 +332,6 @@ describe("overlay polish and escape", () => {
   it("yields no trip on junk clock or dest and stays outside coverage", () => {
     const { atlas, timetable } = loadCity("quebec");
     const clock = daytimeClock("quebec/RTC");
-    const at = minutesOfDay(clock);
     const active = activeServiceIndexes(atlas, clock);
     const youville = firstStopFromQuery(atlas, "Youville");
     assert.ok(youville);

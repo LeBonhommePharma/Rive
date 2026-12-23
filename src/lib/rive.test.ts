@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import vm from "node:vm";
+import { appPage } from "./app-page-testkit";
 import type { Atlas, AtlasStop, Timetable } from "./atlas/types";
 import { parseTransitQuery } from "./assist";
 import { feedUrl, mergeStations } from "./bikeshare";
@@ -101,10 +103,23 @@ describe("hostile user input", () => {
     assert.equal(firstStopFromQuery(montreal.atlas, "zzzz-not-a-stop"), null);
   });
 
-  it("static app.js only bonuses metro stops after a real match", () => {
-    const src = readFileSync(join(process.cwd(), "public", "Transit", "app.js"), "utf8");
-    assert.match(src, /searchStopImportance/);
-    assert.match(src, /searchPlaces/);
+  it("static app.js only bonuses metro stops after a real match", async () => {
+    type Hit = { kind: string; stop?: { id: string; kind: number } };
+    const page = await appPage();
+    const search = vm.runInContext("searchPlaces", page) as (atlas: unknown, query: string, limit?: number) => Hit[];
+    const montreal = loadCity("montreal").atlas;
+    assert.ok(montreal.stops.some((stop) => stop.kind === 1), "without a metro station the bonus has nothing to leak from");
+    for (const garbage of ["zzzz-not-a-stop", "asdfqwerzxcv", "@@@###!!!", ""]) assert.equal(search(montreal, garbage).length, 0, garbage);
+
+    const at = { lon: -73.56, lat: 45.51, routes: ["r"] };
+    const stops = [
+      { ...at, id: "bus-berri", name: "Berri", kind: 0 },
+      { ...at, id: "metro-berri", name: "Berri", kind: 1 },
+      { ...at, id: "bus-sherbrooke", name: "Terminus Sherbrooke", kind: 0 },
+    ];
+    const found = (query: string) => [...search({ meta: {}, stops, routes: [] }, query)].map((hit) => hit.stop?.id);
+    assert.deepEqual(found("Berri"), ["metro-berri", "bus-berri"], "a metro station leads the bus stop of the same name");
+    assert.deepEqual(found("Terminus"), ["bus-sherbrooke"], "a metro station the query does not name must not ride in on its bonus");
   });
 
   it("static atlas asks here, nearby, destination, and horaire ailleurs at a given time", () => {
