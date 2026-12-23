@@ -80,6 +80,13 @@ describe("a time typed in", () => {
     assert.match(page.see("board"), /Passages à demain 07:30\..*Arrivée 08:00 09:00/, "this morning's 7:30 is gone");
   });
 
+  it("tells the day after tomorrow from tomorrow", async () => {
+    const page = await start("22:00");
+    page.type("21:00");
+    page.run("openStop(state.stop)");
+    assert.match(page.see("board"), /Passages à demain 21:00\..*Arrivée après-demain 07:00/);
+  });
+
   it("stays put until it comes, then the page follows the clock again", async () => {
     const page = await start("10:30");
     page.type("14:30");

@@ -377,6 +377,25 @@ describe("the drawing of a ride", () => {
     assert.equal(draw(net, "A2", "D").split(" ").length, 2);
     assert.equal(draw(net, "A", "B", "C", "A2").split(" ").length, 4);
   });
+
+  it("knows which time this is, on a course that passes the same two stops twice", () => {
+    const course = ["A", "B", "C", "D", "E", "B", "C", "F"];
+    const net = city({
+      stops: { A: { km: 0 }, B: { km: 2 }, C: { km: 5 }, D: { km: 5, north: 3 }, E: { km: 2, north: 3 }, F: { km: 8 }, G: { km: 3.5 } },
+      trips: [{ line: "1", calls: calls(...course) }],
+      dirs: { 1: course },
+    });
+    // Out by the north side of the block, and again by the south side.
+    const spot = (id: string, north = 0) => [stopOf(net, id).lon, stopOf(net, id).lat + north];
+    const [between, north, south] = [spot("G"), spot("G", 0.005), spot("G", -0.005)];
+    const line = [spot("A"), spot("B"), north, spot("C"), spot("D"), spot("E"), spot("B"), south, spot("C"), spot("F")];
+    const side = (clock: string) => {
+      const [journey] = findJourneys(net, { from: placeOf(net, "B"), to: placeOf(net, "C"), clock: at(net, clock) });
+      const ride = journey.legs.find((leg) => leg.kind === "transit")!;
+      return ridePath(net, ride, () => line)[1][1] > between[1] ? "north" : "south";
+    };
+    assert.deepEqual([side("10:00"), side("10:20")], ["north", "south"]);
+  });
 });
 
 it("two files of two different builds are not one city", () => {

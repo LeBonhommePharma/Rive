@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { Atlas, AtlasStop, Timetable } from "./atlas/types";
-import { departuresAtStop } from "./schedule-testkit";
+import { departuresAtStop, networkOf } from "./schedule-testkit";
 import { activeServiceIndexes, daysUntilService, followingServiceIndexes } from "./services";
 import { minutesOfDay } from "./time";
 
@@ -81,6 +81,39 @@ describe("city index contract", () => {
             if (!dir.line) continue;
             assert.equal(routeIds.has(route.id), true, `${city} drawn line without route ${route.id}`);
           }
+        }
+      });
+
+      it("ships an atlas, trips and a summary of one build", () => {
+        const [trips, meta] = ["trips.json", "meta.json"].map((name) => JSON.parse(readFileSync(join(process.cwd(), "public", "data", city, name), "utf8")));
+        const { build } = loadCity(city).atlas.meta;
+        assert.ok(build);
+        assert.deepEqual([trips.build, meta.build], [build, build]);
+      });
+
+      it("has a line for every trip, and a place for every stop a trip calls at or a line is drawn through", () => {
+        const { atlas, timetable } = loadCity(city);
+        const net = networkOf(atlas, timetable);
+        assert.deepEqual(net.stopIds.filter((id) => !net.stops.has(id)), []);
+        assert.deepEqual(net.patterns.filter((pattern) => !pattern.route), []);
+        const drawn = [...net.routes.values()].flatMap((route) => route.dirs.flatMap((dir) => dir.stops));
+        assert.deepEqual(drawn.filter((id) => !net.stops.has(id)), []);
+      });
+
+      it("runs a service on the days the agency's own calendars give it, and on no other", () => {
+        const { atlas, timetable } = loadCity(city);
+        const net = networkOf(atlas, timetable);
+        const own = atlas.services.length;
+        // An agency whose next file is in already hands over to it on its first day.
+        const oneFile = net.services.length === own;
+        const used = new Set(net.patterns.flatMap((pattern) => pattern.packed.t.flatMap(([services]: [number[]]) => services)));
+        for (let k = 0; k < Math.max(...net.services.map((days) => days.length)); k++) {
+          const listed = activeServiceIndexes(atlas, new Date((net.firstDay + k) * 86_400_000 + 17 * 3_600_000));
+          net.services.forEach((days, i) => {
+            if (i >= own || !used.has(i)) return;
+            const runs = days[k] === "1";
+            if (runs !== listed.has(i)) assert.ok(!runs && !oneFile, `${city}: ${atlas.services[i]}, day ${k}`);
+          });
         }
       });
 

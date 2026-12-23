@@ -15,7 +15,7 @@
 /** @typedef {{ lon: number, lat: number, label?: string, name?: string, stopId?: string }} Place */
 /** @typedef {{ routeId: string, shortName: string, color: string, textColor: string, headsign: string, type: number, agencyId: string, depart: number, wait: number, times: number[], tomorrow: boolean }} BoardRow */
 /** @typedef {{ kind: "walk", minutes: number, meters: number, from: Place, to: Place }} WalkLeg */
-/** @typedef {{ kind: "transit", minutes: number, routeId: string, shortName: string, color: string, textColor: string, headsign: string, type: number, agencyId: string, dir: number, from: Place, to: Place, depart: number, arrive: number, stopIds: string[] }} RideLeg */
+/** @typedef {{ kind: "transit", minutes: number, routeId: string, shortName: string, color: string, textColor: string, headsign: string, type: number, agencyId: string, dir: number, from: Place, to: Place, depart: number, arrive: number, stopIds: string[], onCourse?: number }} RideLeg */
 /** @typedef {{ id: string, minutes: number, walkMeters: number, transfers: number, depart: number, arrive: number, legs: Array<WalkLeg | RideLeg> }} Journey */
 
 const TZ = "America/Montreal";
@@ -537,6 +537,7 @@ function search(net, { from, to, clock, isClosed, banned, latest }) {
     }
     rides.push(ride);
     if (end) found.push({ round, ...end });
+    if (round === MAX_RIDES - 1) break;
     const next = new Map();
     const change = new Map();
     for (const [stop, { arrive }] of ride) {
@@ -640,6 +641,7 @@ function describeJourney(net, { legs: rides, arrive, access, egress }, from, to,
       depart,
       arrive: ride.arrive,
       stopIds: ride.pattern.stops.slice(ride.board, ride.alight + 1).map((stop) => net.stopIds[stop]),
+      onCourse: boardsOnCourse(net, ride),
     });
   }
   if (minutesOnFoot(egress) > 0) walk(egress, minutesOnFoot(egress), placeOf(net.places[rides[rides.length - 1].to]), to);
@@ -670,7 +672,7 @@ const POLYLINE_STEP = 1e-5;
  * from stop to stop instead.
  *
  * @param {Network} net
- * @param {{ routeId: string, dir: number, stopIds: string[] }} leg
+ * @param {{ routeId: string, dir: number, stopIds: string[], onCourse?: number }} leg
  * @param {(encoded: string) => number[][]} decode
  * @returns {number[][]}
  */
@@ -678,7 +680,7 @@ export function ridePath(net, leg, decode) {
   const spot = (id) => net.stops.get(id);
   const straight = leg.stopIds.map(spot).filter(Boolean).map((stop) => [stop.lon, stop.lat]);
   const drawn = net.routes.get(leg.routeId)?.dirs.find((dir) => dir.id === leg.dir);
-  const at = drawn?.line ? positionOn(drawn.stops, leg.stopIds) : -1;
+  const at = drawn?.line ? (leg.onCourse ?? positionOn(drawn.stops, leg.stopIds)) : -1;
   if (at === -1 || !drawn.stops.every(spot)) return straight;
   const line = decode(drawn.line);
   if (line.length < 2 || straight.length < 2) return straight;
@@ -715,4 +717,12 @@ function positionOn(course, ride) {
     if (ride.every((id, k) => course[i + k] === id)) return i;
   }
   return -1;
+}
+
+/** The same for a ride of a trip. A course can pass two stops twice, and only the whole trip tells which time this is. */
+function boardsOnCourse(net, { pattern, board, alight }) {
+  const course = pattern.route.dirs.find((dir) => dir.id === pattern.dir)?.stops ?? [];
+  const calls = pattern.stops.map((stop) => net.stopIds[stop]);
+  const whole = positionOn(course, calls);
+  return whole === -1 ? positionOn(course, calls.slice(board, alight + 1)) : whole + board;
 }

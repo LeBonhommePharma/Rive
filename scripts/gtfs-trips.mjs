@@ -277,12 +277,14 @@ export function carriedOver({ trips, atlas, agency, from, until }) {
     });
   }
   if (patterns.length === 0) return null;
+  const usedRoutes = [...new Set(patterns.map((pattern) => pattern.r))].map((id) => routes.get(id));
+  for (const dir of usedRoutes.flatMap((route) => route.dirs)) for (const id of dir.stops) usedStops.add(id);
   return {
     agency,
     start: stampOf(Math.min(...[...dates.values()].flatMap((days) => [...days]))),
     dates,
     patterns,
-    routes: [...new Set(patterns.map((pattern) => pattern.r))].map((id) => routes.get(id)),
+    routes: usedRoutes,
     stops: [...usedStops].map((id) => stops.get(id)).filter(Boolean),
   };
 }
@@ -416,9 +418,13 @@ export function packTrips(publications, atlas) {
     for (const item of list) if (!known.has(item.id) && wanted(item)) out.set(item.id, item);
     return [...out.values()];
   };
+  const routes = extras(publications.flatMap((p) => p.routes ?? []), atlasRoutes, (route) => routesUsed.has(route.id)).map((route) => ({
+    ...route,
+    dirs: route.dirs.map((dir) => ({ ...dir, stops: dir.stops.map((id) => sameStop.get(id) ?? id) })),
+  }));
+  const drawn = new Set(routes.flatMap((route) => route.dirs.flatMap((dir) => dir.stops)));
   const atlasStops = new Set(atlas.stops.map((stop) => stop.id));
-  const stopsExtra = extras(publications.flatMap((p) => p.stops ?? []), atlasStops, (stop) => stopIndex.has(stop.id));
-  const routes = extras(publications.flatMap((p) => p.routes ?? []), atlasRoutes, (route) => routesUsed.has(route.id));
+  const stopsExtra = extras(publications.flatMap((p) => p.stops ?? []), atlasStops, (stop) => stopIndex.has(stop.id) || drawn.has(stop.id));
 
   return {
     v: 1,

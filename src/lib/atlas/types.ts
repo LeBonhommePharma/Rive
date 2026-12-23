@@ -168,6 +168,8 @@ export type TripLeg =
       depart: number;
       arrive: number;
       stopIds: string[];
+      /** Where the ride boards on its direction's drawn course, or -1. */
+      onCourse?: number;
       /** The drawn line of the whole direction, encoded. */
       line: string;
       /** The part of it this ride covers, [lon, lat]. */

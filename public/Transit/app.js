@@ -577,9 +577,15 @@ function nextInstant(minutes) {
   return instantOf(minutes > now.minutes ? now.day : now.day + 1, minutes);
 }
 
-/** "demain " in front of a typed time that has already gone by today. */
-function dayWord() {
-  return civilTime(queryTime()).day > civilTime(Date.now()).day ? atlasText("demain ", "tomorrow ") : "";
+/** "demain " in front of a time that is not today. A typed time that has gone by today is one. */
+function dayWord(instant = queryTime()) {
+  const days = civilTime(instant).day - civilTime(Date.now()).day;
+  return ["", atlasText("demain ", "tomorrow "), atlasText("après-demain ", "in two days ")][days] ?? "";
+}
+
+/** The same for a departure that the board says is not in the day it was asked about. */
+function rowDay(clock, row) {
+  return row.tomorrow ? dayWord(clock.origin + row.depart * 60_000) : "";
 }
 
 /** The time field shows the time the page answers for. It is left alone while the rider types in it. */
@@ -1141,7 +1147,7 @@ function paintMapHud() {
     const clock = currentClock();
     const rows = boardAt(state.net, stop, clock, { isClosed: closedStops() }).slice(0, 3);
     dueLine = rows.length
-      ? rows.map((row) => `${row.shortName} ${row.tomorrow ? atlasText("demain ", "tomorrow ") : ""}${showTime(clock, row.depart)}`).join(" · ")
+      ? rows.map((row) => `${row.shortName} ${rowDay(clock, row)}${showTime(clock, row.depart)}`).join(" · ")
       : atlasText("Aucun passage maintenant.", "No departures right now.");
   }
   const title = stop
@@ -1696,7 +1702,7 @@ function renderDue() {
           <div>
             <div class="wait">${escapeHtml(formatRelative(row.wait))}</div>
             <div>${escapeHtml(row.headsign)}</div>
-            <div class="times">${escapeHtml(row.stopName)} · ${formatMeters(row.meters)} · ${row.tomorrow ? atlasText("demain ", "tomorrow ") : ""}${row.clocks.join("  ")}</div>
+            <div class="times">${escapeHtml(row.stopName)} · ${formatMeters(row.meters)} · ${rowDay(clock, row)}${row.clocks.join("  ")}</div>
           </div>
         </div>`,
   );
@@ -2529,7 +2535,7 @@ function paintBoard(stop) {
                 <span class="badge" style="background:${safeColor(row.color)};color:${safeColor(row.textColor, "#ffffff")}">${escapeHtml(row.shortName)}</span>
                 <div>
                   <div>${escapeHtml(row.headsign)}</div>
-                  <div class="times">${row.tomorrow ? atlasText("demain ", "tomorrow ") : ""}${row.times.map((minute) => showTime(clock, minute)).join("  ")}</div>
+                  <div class="times">${rowDay(clock, row)}${row.times.map((minute) => showTime(clock, minute)).join("  ")}</div>
                 </div>
               </div>`,
   );
