@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import { applyPitch, invertPitch } from "../../public/Transit/buildings.js";
+import { MismatchedFiles, openNetwork } from "../../public/Transit/schedule.js";
 import { acceptRiderFix, emptyRiderStore, forgetInAppLocationGrant, cityAfterHereSample, escapeHtml } from "../../public/Transit/rive-kit.js";
 
 type Fix = { coords: { longitude: number; latitude: number; accuracy: number }; timestamp: number };
@@ -90,7 +91,8 @@ function withCityLoader(app: ReturnType<typeof setup>, holdQuebecAuxiliary = fal
   const auxiliary = deferred<void>();
   const auxiliaryStarted = deferred<void>();
   Object.assign(app.context, {
-    URL, lineCache: new Map(), prepareAtlas: () => {}, hideLoadError: () => {},
+    URL, lineCache: new Map(), prepareAtlas: () => {}, hideLoadError: () => {}, paintSources: () => {},
+    openNetwork, MismatchedFiles, findStop: () => null,
     fetchJsonLimited: (url: URL) => {
       const result = deferred<unknown>();
       documents.set(url.pathname, result);
@@ -108,8 +110,8 @@ function withCityLoader(app: ReturnType<typeof setup>, holdQuebecAuxiliary = fal
   app.run(`let buildingKey = '';\n${loadCityCode}`);
   const complete = (city: string) => {
     const center = city === "quebec" ? [-71.2082, 46.8131] : [-73.5673, 45.5017];
-    documents.get(`/Transit/data/${city}/atlas.json`)!.resolve({ meta: { center, city, zoom: 14, attribution: "fixture" }, stops: [] });
-    documents.get(`/Transit/data/${city}/timetable.json`)!.resolve({});
+    documents.get(`/Transit/data/${city}/atlas.json`)!.resolve({ meta: { center, city, zoom: 14, attribution: "fixture", build: city }, routes: [], stops: [] });
+    documents.get(`/Transit/data/${city}/trips.json`)!.resolve({ v: 1, build: city, from: "20261223", services: [], stops: [], patterns: [] });
   };
   return { complete, auxiliary, auxiliaryStarted };
 }
@@ -430,16 +432,17 @@ test("atlas background replanning preserves the camera and destination search wh
   for (const haveTrip of [true, false]) {
     const app = setup();
     let fitted = 0;
+    Object.assign(app.state, { net: {} });
     const itineraries = haveTrip ? [{ minutes: 4, gap: 0, mix: "walk", legs: [] }] : [];
     Object.assign(app.element("trips"), { querySelectorAll: () => [] });
     Object.assign(app.context, {
-      riderPoint: () => app.state.camera, clockMinutes: () => 720, activeServiceIndexes: () => [],
-      previousServiceIndexes: () => [], followingServiceIndexes: () => [],
+      riderPoint: () => app.state.camera, currentClock: () => ({ now: 720 }), dayWord: () => "", showTime: () => "12:00",
+      currentTrip: () => null,
       planFromHere: () => itineraries, fitTrip: () => fitted++, tripMix: () => "walk",
-      originDescription: () => "départ choisi", escapeHtml: (value: string) => value, formatClock: () => "12:00",
+      originDescription: () => "départ choisi", escapeHtml: (value: string) => value,
     });
     const renderCode = source.slice(source.indexOf("function renderTrips("), source.indexOf("function currentTrip("));
-    const planCode = source.slice(source.indexOf("function openPlan("), source.indexOf("function openStop("));
+    const planCode = source.slice(source.indexOf("let plannedFor"), source.indexOf("function openStop("));
     app.run(renderCode + planCode);
     app.element("dest-hits").innerHTML = "new destination suggestions";
     app.run("state.tripIndex = 0; openPlan({ name: 'Target', lon: -73.5, lat: 45.5 }, true)");

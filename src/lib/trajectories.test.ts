@@ -38,10 +38,8 @@ import { describe, it } from "node:test";
 import { feedCoverageEnd, montrealYyyymmdd } from "../../scripts/gtfs-coverage.mjs";
 import { loadCatalogFromFile, regionsFromCatalog } from "../../scripts/gtfs-catalog.mjs";
 import {
-  MAX_SHAPE_POINTS_PER_LINE,
-  encodeShapeTrajectory,
+  encodeShape,
   gtfsMinutes,
-  keepsExactGtfsShape,
 } from "../../scripts/ingest-gtfs.mjs";
 import {
   cacheBustUrl,
@@ -50,6 +48,7 @@ import {
   rtcAkamaiUrl,
   trajectoryPublicationDecision,
 } from "../../scripts/gtfs-refresh.mjs";
+import { openNetwork, type Network } from "../../public/Transit/schedule.js";
 import type { Atlas, RouteDir, Timetable } from "./atlas/types";
 
 const SUPPORTED_CITIES = ["quebec", "montreal", "sherbrooke", "trois-rivieres"];
@@ -59,6 +58,7 @@ const PLACEHOLDER_NAME = /^(stub|stubs|placeholder|placeholders|todo|tbd|fixme|l
 type Feed = {
   slug: string;
   url: string;
+  publications: Array<{ url: string }>;
   agencyHint: string;
   prefix: string;
 };
@@ -375,12 +375,48 @@ function minutesMatch(label: string, expected: Map<string, MinuteSet>, live: Map
   assert.equal(problems.length, 0, `${label} timetable minutes differ: ${problems.join(" | ")}`);
 }
 
-async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable: Timetable, today: string): Promise<void> {
+/**
+ * The same minutes, off trips.json: every stop of every trip, the last one too,
+ * where the bus arrives and leaves nothing. Trips on a service past the atlas's
+ * own belong to the publication before or after this one.
+ */
+function tripMinutes(net: Network, atlas: Atlas, routes: Map<string, unknown>): Map<string, MinuteSet> {
+  const out = new Map<string, MinuteSet>();
+  const digits = (text: string) => (text.includes(",") ? text.split(",").map(Number) : [...text].map((c) => parseInt(c, 36)));
+  for (const { packed } of net.patterns) {
+    if (!routes.has(packed.r)) continue;
+    const runs = packed.k.map((run: string) => {
+      let at = 0;
+      return digits(run.split("|")[0]).map((hop) => (at += hop));
+    });
+    for (const [services, starts, run] of packed.t as Array<[number[], number[], number | number[]]>) {
+      if (!services.some((service) => service < atlas.services.length)) continue;
+      packed.s.forEach((stop: number, i: number) => {
+        const key = `${net.stopIds[stop]}\t${packed.r}\t${packed.d}`;
+        let times = out.get(key);
+        if (!times) out.set(key, (times = new MinuteSet()));
+        starts.forEach((start, j) => times.add(start + runs[Array.isArray(run) ? run[j] : run][i]));
+      });
+    }
+  }
+  return out;
+}
+
+async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable: Timetable, net: Network, today: string): Promise<void> {
   // meta.updated is the primary feed's feed_start_date. RTC is Québec's primary
   // and the only host whose edges serve two publications at once.
   const rtcPrimary = feed.slug === region.feeds[0]?.slug && rtcAkamaiUrl(feed.url);
   const expectedStart = rtcPrimary ? atlas.meta.updated : "";
-  await withOfficialFeed(feed.url, expectedStart, async (dir, fetched) => {
+  const agencyMeta = atlas.meta.agencies?.find((agency) => agency.id === feed.agencyHint);
+  assert.ok(agencyMeta, `${region.city} atlas is missing agency ${feed.agencyHint}`);
+  // An agency that files each season apart has two official addresses around a
+  // change of season. The atlas says which one it was built from.
+  const source = agencyMeta.sourceUrl;
+  assert.ok(
+    feed.publications.some((publication) => publication.url === source),
+    `${feed.agencyHint} atlas was built from ${source}, which the registry does not list`,
+  );
+  await withOfficialFeed(source, expectedStart, async (dir, fetched) => {
     const feedInfo: CsvRow = {};
     await readCsv(join(dir, "feed_info.txt"), (row) => Object.assign(feedInfo, row));
 
@@ -403,10 +439,6 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
       coverageEnd >= today,
       `${region.city}/${feed.agencyHint} coverage ends ${coverageEnd}, before today ${today} (America/Montreal)`,
     );
-
-    const agencyMeta = atlas.meta.agencies?.find((agency) => agency.id === feed.agencyHint);
-    assert.ok(agencyMeta, `${region.city} atlas is missing agency ${feed.agencyHint}`);
-    assert.equal(agencyMeta.sourceUrl, feed.url, `${feed.agencyHint} sourceUrl`);
 
     const liveRoutes = new Map<string, { shortName: string }>();
     await readCsv(join(dir, "routes.txt"), (row) => {
@@ -476,7 +508,6 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
     });
 
     const chosenShape = new Map<string, string>();
-    const exactShapes = new Set<string>();
     for (const [skey, votes] of shapeVotes) {
       let best = "";
       let n = -1;
@@ -488,9 +519,6 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
       }
       if (!best) continue;
       chosenShape.set(skey, best);
-      const routeId = skey.slice(0, skey.lastIndexOf("|"));
-      const route = liveRoutes.get(routeId);
-      if (route && keepsExactGtfsShape(feed.slug, route.shortName)) exactShapes.add(best);
     }
 
     const representative = new Map<string, string>();
@@ -514,7 +542,6 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
       const lon = Number(row.shape_pt_lon);
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
       const list = shapePoints.get(shapeId) || [];
-      if (!exactShapes.has(shapeId) && list.length >= MAX_SHAPE_POINTS_PER_LINE) return;
       list.push([Number(row.shape_pt_sequence || 0), lon, lat]);
       shapePoints.set(shapeId, list);
     });
@@ -522,7 +549,7 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
     const shapeCount = new Map<string, number>();
     for (const [shapeId, points] of shapePoints) {
       shapeCount.set(shapeId, points.length);
-      shapeLine.set(shapeId, encodeShapeTrajectory(points, exactShapes.has(shapeId)));
+      shapeLine.set(shapeId, encodeShape(points));
     }
     shapePoints.clear();
 
@@ -566,7 +593,6 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
     const atlasById = new Map(atlasRoutes.map((route) => [route.id, route]));
     const sequenceStopIds = new Set<string>();
     let directions = 0;
-    let exactDirections = 0;
 
     for (const [routeId, liveRoute] of liveRoutes) {
       const stored = atlasById.get(routeId);
@@ -595,7 +621,6 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
             `${stored.shortName} (${routeId}) dir ${dir} shape ${shapeId} polyline differs (atlas ${storedDir.line.length} chars, live ${encoded.length} chars)`,
           );
         }
-        if (exactShapes.has(shapeId)) exactDirections += 1;
         sameSequence(`${stored.shortName} (${routeId}) dir ${dir}`, storedDir.stops, pattern.stops);
         sameHops(`${stored.shortName} (${routeId}) dir ${dir}`, storedDir.hops, pattern.hops);
         for (const stopId of pattern.stops) sequenceStopIds.add(stopId);
@@ -648,9 +673,21 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
     }
     assert.ok(expectedMinutes.size > 0, `${feed.agencyHint} timetable has no departures`);
     minutesMatch(`${region.city}/${feed.agencyHint}`, expectedMinutes, liveMinutes);
+    // trips.json leaves out a service with no date left on it; timetable.json, just matched to the feed, does not.
+    const runningMinutes = new Map<string, MinuteSet>();
+    for (const [stopId, rows] of Object.entries(timetable)) {
+      for (const row of rows) {
+        if (!liveRoutes.has(row.r) || !row.s.some((service) => net.services[service].includes("1"))) continue;
+        const key = `${stopId}\t${row.r}\t${row.d}`;
+        const times = runningMinutes.get(key) ?? new MinuteSet();
+        for (const minute of row.t) times.add(minute);
+        runningMinutes.set(key, times);
+      }
+    }
+    minutesMatch(`${region.city}/${feed.agencyHint} trips.json`, tripMinutes(net, atlas, liveRoutes), runningMinutes);
 
     console.log(
-      `TRAJECTORY ${region.city} | ${feed.agencyHint} | ${feedStart}..${coverageEnd} | routes=${liveRoutes.size} | stops=${atlasStops} | directions=${directions} | exact=${exactDirections} | etag=${fetched.etag || "-"} | last-modified=${fetched.lastModified || "-"} | x-cache=${fetched.xCache || "-"} | verdict=match`,
+      `TRAJECTORY ${region.city} | ${feed.agencyHint} | ${feedStart}..${coverageEnd} | routes=${liveRoutes.size} | stops=${atlasStops} | directions=${directions} | etag=${fetched.etag || "-"} | last-modified=${fetched.lastModified || "-"} | x-cache=${fetched.xCache || "-"} | verdict=match`,
     );
   });
 }
@@ -669,11 +706,8 @@ describe("live GTFS trajectories for every supported city", { concurrency: false
       assert.ok(region.feeds.length > 0, `${region.city} has no feeds`);
       for (const feed of region.feeds) {
         assert.match(feed.url, /^https:\/\//, `${feed.slug} url`);
-        assert.equal(keepsExactGtfsShape(feed.slug, "807"), feed.slug === "rtc");
       }
     }
-    assert.equal(keepsExactGtfsShape("rtc", "800"), false);
-    assert.equal(keepsExactGtfsShape("stm", "807"), false);
   });
 
   for (const region of regions) {
@@ -684,6 +718,7 @@ describe("live GTFS trajectories for every supported city", { concurrency: false
         const root = join(process.cwd(), "public", "data", region.city);
         const atlas = JSON.parse(readFileSync(join(root, "atlas.json"), "utf8")) as Atlas;
         const timetable = JSON.parse(readFileSync(join(root, "timetable.json"), "utf8")) as Timetable;
+        const net = openNetwork(atlas, JSON.parse(readFileSync(join(root, "trips.json"), "utf8")));
         assert.equal(atlas.meta.city, region.city);
         const today = montrealYyyymmdd();
         assert.match(atlas.meta.end, /^\d{8}$/, `${region.city} meta.end`);
@@ -692,7 +727,7 @@ describe("live GTFS trajectories for every supported city", { concurrency: false
         for (const feed of region.feeds) {
           assert.equal(slugs.has(feed.slug), false, `${region.city} duplicate feed ${feed.slug}`);
           slugs.add(feed.slug);
-          await validateFeed(region, feed, atlas, timetable, today);
+          await validateFeed(region, feed, atlas, timetable, net, today);
         }
       },
     );

@@ -13,6 +13,10 @@
 /** @typedef {{ id: string, name: string, lon: number, lat: number, code?: string, kind?: number, agencyId?: string, parent?: string, children?: string[], routes?: string[] }} Stop */
 /** @typedef {{ id: string, shortName: string, longName: string, type: number, color: string, textColor: string, agencyId: string, dirs: Array<{ id: number, headsign: string, line: string, stops: string[] }> }} Route */
 /** @typedef {{ lon: number, lat: number, label?: string, name?: string, stopId?: string }} Place */
+/** @typedef {{ routeId: string, shortName: string, color: string, textColor: string, headsign: string, type: number, agencyId: string, depart: number, wait: number, times: number[], tomorrow: boolean }} BoardRow */
+/** @typedef {{ kind: "walk", minutes: number, meters: number, from: Place, to: Place }} WalkLeg */
+/** @typedef {{ kind: "transit", minutes: number, routeId: string, shortName: string, color: string, textColor: string, headsign: string, type: number, agencyId: string, dir: number, from: Place, to: Place, depart: number, arrive: number, stopIds: string[] }} RideLeg */
+/** @typedef {{ id: string, minutes: number, walkMeters: number, transfers: number, depart: number, arrive: number, legs: Array<WalkLeg | RideLeg> }} Journey */
 
 const TZ = "America/Montreal";
 const DAY = 1440;
@@ -228,6 +232,7 @@ export function platformIds(stop) {
  * @param {Stop} stop
  * @param {Clock} clock
  * @param {{ perLine?: number, isClosed?: (routeId: string, stopId: string) => boolean }} [options]
+ * @returns {BoardRow[]}
  */
 export function boardAt(net, stop, clock, { perLine = 6, isClosed } = {}) {
   const lines = new Map();
@@ -281,16 +286,9 @@ export function boardAt(net, stop, clock, { perLine = 6, isClosed } = {}) {
   return rows.sort((a, b) => a.depart - b.depart || a.shortName.localeCompare(b.shortName, "fr"));
 }
 
-/** Whether anything a rider can board ever calls at a stop. @param {Network} net @param {Stop} stop */
-export function stopHasTrips(net, stop) {
-  return platformIds(stop).some((id) => {
-    const calls = net.calls[net.stopIndex.get(id) ?? -1] ?? [];
-    for (let c = 0; c < calls.length; c += 2) {
-      const pattern = net.patterns[calls[c]];
-      if (calls[c + 1] < pattern.stops.length - 1 && !pattern.noBoarding.has(calls[c + 1])) return true;
-    }
-    return false;
-  });
+/** Whether any trip calls at a stop. @param {Network} net @param {Stop} stop */
+export function isServed(net, stop) {
+  return platformIds(stop).some((id) => net.stopIndex.has(id));
 }
 
 /* ---------------------------------------------------------------- walking */
@@ -584,6 +582,7 @@ function placeOf(stop) {
  *
  * @param {Network} net
  * @param {{ from: Place, to: Place, clock: Clock, options?: number, isClosed?: (routeId: string, stopId: string) => boolean }} query
+ * @returns {Journey[]}
  */
 export function findJourneys(net, { from, to, clock, options = 4, isClosed }) {
   const journeys = [];
@@ -610,7 +609,7 @@ function describeJourney(net, { legs: rides, arrive, access, egress }, from, to,
   let walked = 0;
   const walk = (meters, minutes, a, b) => {
     walked += meters;
-    legs.push({ kind: /** @type {"walk"} */ ("walk"), minutes, meters: Math.round(meters), from: a, to: b });
+    legs.push({ kind: "walk", minutes, meters: Math.round(meters), from: a, to: b });
   };
   for (const [i, ride] of rides.entries()) {
     const { route } = ride.pattern;
@@ -623,7 +622,7 @@ function describeJourney(net, { legs: rides, arrive, access, egress }, from, to,
       walk(ride.change.meters, ride.change.minutes, placeOf(net.places[ride.change.from]), board);
     }
     legs.push({
-      kind: /** @type {"transit"} */ ("transit"),
+      kind: "transit",
       minutes: ride.arrive - depart,
       routeId: route.id,
       shortName: route.shortName,
@@ -666,6 +665,7 @@ function describeJourney(net, { legs: rides, arrive, access, egress }, from, to,
  * @param {Network} net
  * @param {{ routeId: string, dir: number, stopIds: string[] }} leg
  * @param {(encoded: string) => number[][]} decode
+ * @returns {number[][]}
  */
 export function ridePath(net, leg, decode) {
   const stops = leg.stopIds.map((id) => net.stops.get(id)).filter(Boolean);

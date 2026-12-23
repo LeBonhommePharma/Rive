@@ -1,29 +1,20 @@
 /**
  * The published page, not the server planner.
  *
- * `src/lib/planner.ts` serves /api/plan. The page riders actually load is
- * `public/Transit/app.js`, which carries its own `transferSearch`. Before this
- * test it connected with a hardcoded `arriveA + 2` in two places and read
- * `atlas.transfers` zero times, while loading an atlas that ships 745 transfer
- * rows for Québec and 361 for Sherbrooke.
+ * Until December 2026 the page connected every two rides with a flat two
+ * minutes and never read `atlas.transfers`, while loading an atlas that ships
+ * 745 of those rows for Québec and 361 for Sherbrooke. Québec declares 252 pairs
+ * that need more than 2 minutes (72 at 3 min, 178 at 5 min, 2 at 7 min).
+ * Sherbrooke declares 325, and 8 pairs as `transfer_type=3`: not possible at all.
  *
- * Measured on the committed data at ccbb91e, seed 20261223, 400 stop pairs per
- * city, before the fix:
- *   quebec      1517 itineraries,  46 connections with a declared minimum, 11 below it
- *   sherbrooke  2368 itineraries, 373 connections with a declared minimum,  9 below it
- * Worst case: the agency declares 3 minutes and the plan gave 2.
- *
- * Québec declares 252 pairs needing more than 2 minutes (72 at 3 min, 178 at
- * 5 min, 2 at 7 min) and no `transfer_type=3`. Sherbrooke declares 325 over
- * 2 minutes and 8 pairs as `transfer_type=3`, meaning not possible at all.
- *
- * This runs the real app.js planner, not a copy of its logic (app-page-testkit.ts).
+ * This asks the page itself (app-page-testkit.ts), over a fixed sample of stop pairs.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import vm from "node:vm";
 import { appPage } from "./app-page-testkit";
+import { clockAt } from "./schedule-testkit";
 
 const CITIES = ["quebec", "sherbrooke"] as const;
 const PAIRS = 400;
@@ -37,9 +28,11 @@ type Atlas = { stops: Stop[]; services: unknown[]; transfers?: Array<{ from: str
 /** Every connection the page offers between two transit legs, as whole minutes. */
 function connections(city: string, context: vm.Context) {
   const atlas = JSON.parse(readFileSync(new URL(`../../public/data/${city}/atlas.json`, import.meta.url), "utf8")) as Atlas;
-  const timetable = JSON.parse(readFileSync(new URL(`../../public/data/${city}/timetable.json`, import.meta.url), "utf8"));
-  Object.assign(context, { __atlas: atlas, __timetable: timetable, __active: new Set(atlas.services.map((_, i) => i)) });
-  vm.runInContext(`state.atlas = __atlas; state.timetable = __timetable; state.city = ${JSON.stringify(city)};`, context);
+  const trips = JSON.parse(readFileSync(new URL(`../../public/data/${city}/trips.json`, import.meta.url), "utf8"));
+  // Every service at once, whatever its days, so that the sample reaches as many connections as there are.
+  const clock = { ...clockAt(450, new Set(atlas.services.map((_, i) => i))), origin: 0 };
+  Object.assign(context, { __atlas: atlas, __trips: trips, __clock: clock });
+  vm.runInContext(`state.atlas = __atlas; state.net = openNetwork(__atlas, __trips); state.city = ${JSON.stringify(city)};`, context);
 
   const at = (lon: number, lat: number) => `${lon.toFixed(5)},${lat.toFixed(5)}`;
   const stopAt = new Map(atlas.stops.map((s) => [at(s.lon, s.lat), s.id]));
@@ -59,14 +52,9 @@ function connections(city: string, context: vm.Context) {
     const from = atlas.stops[Math.floor(next() * atlas.stops.length)];
     const to = atlas.stops[Math.floor(next() * atlas.stops.length)];
     Object.assign(context, { __from: from, __to: to });
-    let plans: Plan[];
-    try {
-      plans = JSON.parse(
-        vm.runInContext("JSON.stringify(planFromHere({lon:__from.lon,lat:__from.lat,stopId:__from.id},__to,450,__active))", context),
-      );
-    } catch {
-      continue;
-    }
+    const plans: Plan[] = JSON.parse(
+      vm.runInContext("JSON.stringify(planFromHere({lon:__from.lon,lat:__from.lat,stopId:__from.id},__to,__clock))", context),
+    );
     for (const plan of plans) {
       itineraries += 1;
       const rides = plan.legs.filter((l) => l.kind === "transit");

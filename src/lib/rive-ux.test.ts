@@ -157,7 +157,7 @@ describe("pan-to-city viewport hints", () => {
     assert.match(src, /paintPanCityHint/);
     assert.match(src, /schedulePanCityHint/);
     assert.match(src, /viewportCityHint/);
-    assert.match(src, /transferSearch/);
+    assert.match(src, /findJourneys\(state\.net/);
     assert.match(src, />Aller</);
     assert.match(src, /panCityTick/);
     const kitSrc = readFileSync(join(process.cwd(), "public", "Transit", "rive-kit.js"), "utf8");

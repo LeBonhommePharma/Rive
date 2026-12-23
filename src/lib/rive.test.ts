@@ -163,7 +163,7 @@ describe("hostile user input", () => {
     assert.doesNotMatch(html, /id="clock-os"/);
     assert.doesNotMatch(html, /id="clock-24"/);
     assert.match(html, /class="tools"/);
-    assert.match(src, /classList\.add\("busy"\)/);
+    assert.match(src, /classList\.toggle\("busy", busy\)/);
     assert.doesNotMatch(src, /hereBtn\.textContent = t\.myPosition/);
     assert.doesNotMatch(src, /btn\.textContent = "Actualiser"/);
     assert.match(src, /prefersHour12/);
@@ -174,13 +174,13 @@ describe("hostile user input", () => {
     assert.match(src, /sheetOpen/);
     assert.match(src, /pickPois|pois/);
     assert.match(src, /applyTripUpdatesToDue\(scheduled, state\.tripUpdates/);
-    assert.match(src, /await loadRealtime\(\);/);
+    assert.match(src, /await Promise\.allSettled\(\[loadRealtime\(\), loadBikes\(\)\]\);/);
     assert.match(src, /async function loadRealtime/);
     assert.match(src, /parseRealtimePayload/);
     assert.match(src, /state\.vehicles = vehicles/);
     assert.match(src, /applyDetour|state\.detours/);
     assert.match(src, /overlayWithVehicles|vehiclesOnRoute/);
-    assert.match(src, /shouldFetchZip|userDeclared|feedIsStale/);
+    assert.match(src, /meta\.build !== state\.atlas\.meta\.build/);
     assert.match(src, /watchPosition/);
     assert.match(src, /headingFromSample/);
     assert.match(src, /acceptRiderFix/);
@@ -1344,7 +1344,7 @@ describe("GTFS-RT overlay", () => {
     assert.match(src, /function mergeStopsWithDetours/);
     assert.match(src, /tempStops/);
     assert.match(src, /temporaire/);
-    assert.match(src, /applyDetour/);
+    assert.match(src, /isClosed: closedStops\(\)/);
   });
 });
 

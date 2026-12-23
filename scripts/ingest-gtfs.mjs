@@ -74,7 +74,6 @@ const OUT = join(ROOT, "public", "data");
 const MAX_ZIP_BYTES = 128 * 1024 * 1024;
 const MAX_UNZIPPED_BYTES = 1_024 * 1024 * 1024;
 const MAX_EXTRACTED_FILES = 2_000;
-export const MAX_SHAPE_POINTS_PER_LINE = 10_000;
 const REGISTRY_PATH = join(ROOT, "src", "lib", "registry.json");
 
 function prefixed(prefix, id) {
@@ -93,17 +92,10 @@ function hexColor(value, fallback) {
   return fallback;
 }
 
-/**
- * RTC Métrobus 807 must keep every official shape vertex. The published
- * course returns to quay B1 (stop 0:1442, T. de Marly) from 2026-12-19, and
- * the 14 m thinner would drop that geometry below the live GTFS polyline.
- */
-export function keepsExactGtfsShape(feedSlug, shortName) {
-  return feedSlug === "rtc" && shortName === "807";
-}
+const POLYLINE_PRECISION = 5;
 
-export function encodePolyline(coords, precision = 5) {
-  const factor = 10 ** precision;
+export function encodePolyline(coords) {
+  const factor = 10 ** POLYLINE_PRECISION;
   let prevLat = 0;
   let prevLng = 0;
   let result = "";
@@ -128,43 +120,46 @@ function encodeSigned(value) {
   return out;
 }
 
-function haversineMeters(a, b) {
-  const R = 6371000;
-  const dLat = ((b[1] - a[1]) * Math.PI) / 180;
-  const dLng = ((b[0] - a[0]) * Math.PI) / 180;
-  const la1 = (a[1] * Math.PI) / 180;
-  const la2 = (b[1] * Math.PI) / 180;
-  const s =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(la1) * Math.cos(la2) * Math.sin(dLng / 2) ** 2;
-  return 2 * R * Math.asin(Math.min(1, Math.sqrt(s)));
-}
-
-function simplifyLine(coords, minMeters = 14) {
-  if (coords.length < 3) return coords;
-  const out = [coords[0]];
-  for (let i = 1; i < coords.length - 1; i++) {
-    if (haversineMeters(out[out.length - 1], coords[i]) >= minMeters) {
-      out.push(coords[i]);
+/** Every vertex that stands more than `tolerance` off the line between the ones kept (Douglas-Peucker). */
+function simplifyLine(points, tolerance) {
+  const keep = new Set([0, points.length - 1]);
+  const spans = [[0, points.length - 1]];
+  while (spans.length > 0) {
+    const [from, to] = spans.pop();
+    const [ax, ay] = points[from];
+    const [dx, dy] = [points[to][0] - ax, points[to][1] - ay];
+    const length2 = dx * dx + dy * dy;
+    let worst = tolerance * tolerance;
+    let at = -1;
+    for (let i = from + 1; i < to; i++) {
+      const [px, py] = [points[i][0] - ax, points[i][1] - ay];
+      const along = length2 > 0 ? Math.min(1, Math.max(0, (px * dx + py * dy) / length2)) : 0;
+      const off2 = (px - along * dx) ** 2 + (py - along * dy) ** 2;
+      if (off2 > worst) {
+        worst = off2;
+        at = i;
+      }
     }
+    if (at < 0) continue;
+    keep.add(at);
+    spans.push([from, at], [at, to]);
   }
-  out.push(coords[coords.length - 1]);
-  return out;
+  return points.filter((_, i) => keep.has(i));
 }
 
 /**
- * Encode one official shape the way the atlas stores it.
- * `pointsInFileOrder` is `[sequence, lon, lat]` in shapes.txt order.
- * Exact routes keep every vertex. Every other route is capped at
- * MAX_SHAPE_POINTS_PER_LINE in file order, then thinned to 14 m.
- * The cap happens before sorting so a caller that already truncated
- * matches a caller that passes the raw list.
+ * Encode one official shape the way the atlas stores it, on every line alike.
+ * `points` is `[sequence, lon, lat]` in any order.
+ *
+ * The polyline format counts in 1e-5 of a degree, about a metre. A vertex
+ * within one such step of the line between its neighbours says nothing the
+ * format can show, so it is left out. Every other official vertex is kept.
  */
-export function encodeShapeTrajectory(pointsInFileOrder, exact) {
-  const source = exact ? pointsInFileOrder : pointsInFileOrder.slice(0, MAX_SHAPE_POINTS_PER_LINE);
-  const sorted = source.slice().sort((a, b) => a[0] - b[0]);
-  const coords = sorted.map((point) => [point[1], point[2]]);
-  return encodePolyline(exact ? coords : simplifyLine(coords));
+export function encodeShape(points) {
+  const steps = 10 ** POLYLINE_PRECISION;
+  const ordered = points.toSorted((a, b) => a[0] - b[0]).map(([, lon, lat]) => [Math.round(lon * steps), Math.round(lat * steps)]);
+  if (ordered.length === 0) return "";
+  return encodePolyline(simplifyLine(ordered, 1).map(([x, y]) => [x / steps, y / steps]));
 }
 
 /** GTFS departure/arrival clock time to whole minutes, seconds rounded half up. */
@@ -636,7 +631,6 @@ async function ingestFeed(region, feed, url, dir) {
   }
 
   const wantedShapes = new Set();
-  const exactShapes = new Set();
   const chosenShape = new Map();
   for (const [skey, votes] of shapeVotes) {
     let best = "";
@@ -650,9 +644,6 @@ async function ingestFeed(region, feed, url, dir) {
     if (best) {
       chosenShape.set(skey, best);
       wantedShapes.add(best);
-      const routeId = skey.slice(0, skey.lastIndexOf("|"));
-      const route = routeById.get(routeId);
-      if (route && keepsExactGtfsShape(feed.slug, route.shortName)) exactShapes.add(best);
     }
   }
 
@@ -665,14 +656,13 @@ async function ingestFeed(region, feed, url, dir) {
     if (lat === null || lon === null) return;
     const seq = Number(row.shape_pt_sequence || 0);
     const list = shapePoints.get(shapeId) || [];
-    if (!exactShapes.has(shapeId) && list.length >= MAX_SHAPE_POINTS_PER_LINE) return;
     list.push([seq, lon, lat]);
     shapePoints.set(shapeId, list);
   });
 
   const shapeLine = new Map();
   for (const [id, pts] of shapePoints) {
-    shapeLine.set(id, encodeShapeTrajectory(pts, exactShapes.has(id)));
+    shapeLine.set(id, encodeShape(pts));
   }
 
   const representativeTrip = new Map();

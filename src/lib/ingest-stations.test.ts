@@ -81,14 +81,17 @@ describe("shipped atlases follow both rules", () => {
       const routeTypes = new Map(atlas.routes.map((route) => [route.id, route.type]));
       assert.equal(collapseLoneBusStations(atlas.stops, routeTypes).collapsed, 0);
 
-      const scheduled = [
+      // An agency's next publication counts too: its trips are in trips.json already.
+      const { agencies } = JSON.parse(readFileSync(join(dataRoot, city, "trips.json"), "utf8")) as { agencies: Array<{ end: string }> };
+      const last = [
         ...(atlas.calendar || []).map((row) => row.end),
         ...(atlas.exceptions || []).map((row) => row.date),
+        ...agencies.map((row) => row.end),
       ]
         .filter(Boolean)
         .sort()
-        .at(-1);
-      if (scheduled) assert.ok(atlas.meta.end <= scheduled, `${city} meta.end ${atlas.meta.end} > ${scheduled}`);
+        .at(-1)!;
+      assert.ok(atlas.meta.end <= last, `${city} meta.end ${atlas.meta.end} > ${last}`);
     });
   }
 });

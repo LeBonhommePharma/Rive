@@ -15,7 +15,6 @@ import {
   applyLivePulse,
   boardingStopName,
   isCrowdProbeSource,
-  lineSlice,
   livePulseEnd,
   lineStrokeColor,
   livePulseFromTransit,
@@ -56,10 +55,21 @@ import {
   motionViewBbox,
   weatherFromOpenMeteo,
 } from "./visibility.js";
+import {
+  MismatchedFiles,
+  boardAt,
+  civilTime,
+  clockOn,
+  dayNumber,
+  findJourneys,
+  instantOf,
+  isServed,
+  openNetwork,
+  ridePath,
+  wallMinutes,
+} from "./schedule.js";
 import { formatShownLine, shouldDrawPrecip, shownConditions, precipIntensity } from "./conditions.js";
 import { BIKE_FEEDS, feedUrl, mergeStations, nearbyStations } from "./bikes.js";
-
-const TZ = "America/Montreal";
 
 const state = {
   city: "quebec",
@@ -79,8 +89,13 @@ const state = {
     sherbrooke: "Sherbrooke",
     "trois-rivieres": "Trois-Rivières",
   },
+  /** The city being loaded, or loaded last if that failed. `city` is the one on screen. */
+  wantedCity: "",
   atlas: null,
-  timetable: null,
+  /** The atlas with every trip it runs, as schedule.js reads them. */
+  net: null,
+  /** The instant the rider asked about, once a time was typed. Null follows the clock. */
+  at: null,
   query: "",
   destQuery: "",
   dest: null,
@@ -118,6 +133,15 @@ function atlasText(french, english) {
   return String(state.locale || "fr").toLowerCase().startsWith("fr") ? french : english;
 }
 
+/** Replace what a box shows, unless it shows that already: a button being pressed must not be swapped for its twin. */
+const shownHtml = new WeakMap();
+function setHtml(box, html) {
+  if (shownHtml.get(box) === html && box.innerHTML) return false;
+  box.innerHTML = html;
+  shownHtml.set(box, html);
+  return true;
+}
+
 function chooseAtlasLocale(wanted, available) {
   for (const raw of wanted) {
     const tag = String(raw || "").toLowerCase().replaceAll("_", "-");
@@ -148,7 +172,7 @@ function paintAtlasLabels(table) {
   }
 }
 
-async function readJsonResponseLimited(response, maxBytes) {
+async function readJsonResponseLimited(response, maxBytes, heard = () => {}) {
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const advertised = response.headers.get("content-length");
   if (advertised && Number(advertised) > maxBytes) throw new Error("Response too large");
@@ -158,6 +182,7 @@ async function readJsonResponseLimited(response, maxBytes) {
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
+    heard();
     if (done) break;
     total += value.byteLength;
     if (total > maxBytes) {
@@ -175,28 +200,28 @@ async function readJsonResponseLimited(response, maxBytes) {
   return JSON.parse(new TextDecoder().decode(bytes));
 }
 
-/** No deadline means a hung connection leaves a spinner up for ever. */
-const FETCH_TIMEOUT_MS = 20_000;
-
 /**
- * AbortSignal.timeout is Safari 16+ / Chrome 103+. Where it is missing, go
- * without a deadline rather than throwing on every request: an old phone gets
- * today's behaviour, not a dead app.
+ * How long a connection may stay silent. The wait starts over with the headers
+ * and with every chunk: a slow phone finishes its download, however long that
+ * takes, and a dead connection does not leave a spinner up for ever.
  */
-function fetchDeadline() {
-  if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") return undefined;
-  return AbortSignal.timeout(FETCH_TIMEOUT_MS);
-}
+const FETCH_SILENCE_MS = 20_000;
 
 async function fetchJsonLimited(url, init = {}, maxBytes = 4 * 1024 * 1024) {
-  return readJsonResponseLimited(
-    await fetch(url, {
-      ...init,
-      redirect: "error",
-      signal: init.signal ?? fetchDeadline(),
-    }),
-    maxBytes,
-  );
+  const request = new AbortController();
+  let silence = 0;
+  const heard = () => {
+    clearTimeout(silence);
+    silence = setTimeout(() => request.abort(), FETCH_SILENCE_MS);
+  };
+  heard();
+  try {
+    const response = await fetch(url, { ...init, redirect: "error", signal: request.signal });
+    heard();
+    return await readJsonResponseLimited(response, maxBytes, heard);
+  } finally {
+    clearTimeout(silence);
+  }
 }
 
 function fold(value) {
@@ -235,7 +260,8 @@ const SEARCH_INTENT_WORDS = new Set([
 function searchTokens(value) {
   return fold(value)
     .split(/\s+/)
-    .filter((token) => token.length > 1)
+    // A lone letter is an elision ("d'Youville"); a lone digit is a line.
+    .filter((token) => token.length > 1 || /\d/.test(token))
     .map((token) => token.slice(0, 64))
     .slice(0, 8);
 }
@@ -332,7 +358,7 @@ function searchPlaces(atlas, query, limit = 7) {
   const pool = atlas === state.atlas ? liveStops() : atlas.stops;
   for (const stop of pool) {
     if (stop.kind === 2) continue;
-    if (!stop.temporary && state.timetable && !stopHasService(stop, state.timetable)) continue;
+    if (!stop.temporary && !stopHasService(stop)) continue;
     const relevance = searchMatchScore(q, tokens, [stop.name, stop.code, stop.agencyId, ...(stop.aliases || [])]);
     if (!relevance) continue;
     const importance = searchStopImportance(stop);
@@ -378,10 +404,9 @@ function pinHereForCity(here, center, maxMeters = 40000) {
   return { lon: center.lon, lat: center.lat, source: "map" };
 }
 
-function stopHasService(stop, timetable) {
-  if (!timetable) return true;
-  const ids = [stop.id, ...(stop.children || []), stop.parent].filter(Boolean);
-  return ids.some((id) => Array.isArray(timetable[id]) && timetable[id].length > 0);
+/** Whether any trip calls there at all. */
+function stopHasService(stop) {
+  return !state.net || isServed(state.net, stop);
 }
 
 function nearbyStops(stops, point, radiusM = 700, limit = 14) {
@@ -389,7 +414,7 @@ function nearbyStops(stops, point, radiusM = 700, limit = 14) {
   const out = [];
   for (const stop of stops) {
     if (stop.kind === 2) continue;
-    if (!stop.temporary && state.timetable && !stopHasService(stop, state.timetable)) continue;
+    if (!stop.temporary && !stopHasService(stop)) continue;
     if (!Number.isFinite(stop.lon) || !Number.isFinite(stop.lat)) continue;
     const meters = haversineMeters(point, { lon: stop.lon, lat: stop.lat });
     if (!Number.isFinite(meters) || meters > radiusM) continue;
@@ -485,9 +510,19 @@ function liveDetours(now) {
   return (state.detours || []).filter((d) => detourIsActive(d, now));
 }
 
+/** Every stop of the city. Called for each frame drawn, so the stops are only copied when a detour changes them. */
 function liveStops() {
   if (!state.atlas) return [];
-  return mergeStopsWithDetours(state.atlas.stops, liveDetours());
+  const detours = liveDetours();
+  return detours.length ? mergeStopsWithDetours(state.atlas.stops, detours) : state.atlas.stops;
+}
+
+/** What the board and the planner ask of a stop on a line: is it closed by a detour? */
+function closedStops() {
+  const detours = liveDetours().filter((detour) => (detour.skipStopIds || []).length > 0);
+  if (!detours.length) return undefined;
+  return (routeId, stopId) =>
+    detours.some((detour) => (!detour.routeId || detour.routeId === routeId) && detour.skipStopIds.includes(stopId));
 }
 
 function activeDetourForRoute(routeId) {
@@ -496,12 +531,12 @@ function activeDetourForRoute(routeId) {
 
 function detourAlertHtml(detour, stop) {
   if (!detour) return "";
-  const title = detour.title || "Détour en cours";
-  const description = detour.description || "Le parcours est temporairement modifié.";
+  const title = detour.title || atlasText("Détour en cours", "Detour under way");
+  const description = detour.description || atlasText("Le parcours est temporairement modifié.", "The route is temporarily changed.");
   const closed = stop && (detour.skipStopIds || []).includes(stop.id);
-  const stopLine = closed ? `Arrêt temporairement non desservi : ${escapeHtml(stop.name)}. ` : "";
+  const stopLine = closed ? `${atlasText("Arrêt temporairement non desservi :", "Stop temporarily not served:")} ${escapeHtml(stop.name)}. ` : "";
   const source = typeof detour.sourceUrl === "string" && detour.sourceUrl.startsWith("https://") ? detour.sourceUrl : "";
-  const sourceLink = source ? ` <a href="${escapeHtml(source)}" rel="noopener">Avis RTC</a>` : "";
+  const sourceLink = source ? ` <a href="${escapeHtml(source)}" rel="noopener">${atlasText("Avis officiel", "Official notice")}</a>` : "";
   return `<div class="alert" role="status"><strong>${escapeHtml(title)}</strong><br>${stopLine}${escapeHtml(description)}${sourceLink}</div>`;
 }
 
@@ -509,494 +544,139 @@ function findStop(id) {
   return liveStops().find((s) => s.id === id) || state.atlas?.stops.find((s) => s.id === id);
 }
 
-function clockMinutes() {
-  const input = document.getElementById("at");
-  const parsed = input ? parseClock24(input.value) : null;
-  return parsed == null ? minutesOfDay(new Date()) : parsed;
+/** The instant the page answers for: the one the rider typed, until it comes, and otherwise now. */
+function queryTime() {
+  if (state.at !== null && state.at <= Date.now()) state.at = null;
+  return state.at ?? Date.now();
 }
 
+/** What a clock on the wall shows at that instant, in minutes since midnight. */
+function clockMinutes() {
+  return civilTime(queryTime()).minutes;
+}
+
+let clockShown = null;
+/** The same instant as the schedule reads it. One object a minute: the planner keeps its working on it. */
+function currentClock() {
+  const minute = Math.floor(queryTime() / 60_000);
+  if (clockShown?.net !== state.net || clockShown.minute !== minute) {
+    clockShown = { net: state.net, minute, clock: clockOn(state.net, minute * 60_000) };
+  }
+  return clockShown.clock;
+}
+
+/** A minute of the schedule, as the clock on the wall will show it. */
+function showTime(clock, minutes) {
+  return formatClock(wallMinutes(clock, minutes));
+}
+
+/** The next time a clock shows `minutes`: later today, or tomorrow. This very minute is no request at all. */
+function nextInstant(minutes) {
+  const now = civilTime(Date.now());
+  if (minutes === now.minutes) return null;
+  return instantOf(minutes > now.minutes ? now.day : now.day + 1, minutes);
+}
+
+/** "demain " in front of a typed time that has already gone by today. */
+function dayWord() {
+  return civilTime(queryTime()).day > civilTime(Date.now()).day ? atlasText("demain ", "tomorrow ") : "";
+}
+
+/** The time field shows the time the page answers for. It is left alone while the rider types in it. */
 function fillClockInput(force) {
   const input = document.getElementById("at");
-  if (!input) return;
-  if (!force && input.value && parseClock24(input.value) != null) {
-    input.value = formatClock(parseClock24(input.value));
-    return;
-  }
-  input.value = formatClock(minutesOfDay(new Date()));
+  if (!input || (!force && input === document.activeElement)) return;
+  input.value = formatClock(clockMinutes());
+}
+
+/** An empty field follows the clock again. A time nobody can read changes nothing. */
+function readClockInput() {
+  const input = document.getElementById("at");
+  const typed = parseClock24(input.value);
+  if (typed !== null) state.at = nextInstant(typed);
+  else if (!input.value.trim()) state.at = null;
+  fillClockInput(true);
 }
 
 function detectCity(lon, lat) {
   return cityForPoint(lon, lat, state.cityCenters);
 }
 
-function hopSum(hops, from, to) {
-  let n = 0;
-  for (let i = from; i < to && i < hops.length; i++) n += hops[i];
-  return Math.max(1, n);
-}
-
-function indexOnDir(dirStops, stop) {
-  const ids = new Set(lookupIds(stop));
-  for (let i = 0; i < dirStops.length; i++) {
-    if (ids.has(dirStops[i])) return i;
-  }
-  return -1;
-}
-
-function uniqStops(list) {
-  const map = new Map();
-  for (const stop of list || []) {
-    if (!stop || !stop.id) continue;
-    const prev = map.get(stop.id);
-    if (!prev || (stop.meters ?? Infinity) < (prev.meters ?? Infinity)) map.set(stop.id, stop);
-  }
-  return [...map.values()];
-}
-
-function connectorWalk(alight, board, waitMinutes) {
-  const dest = board || alight;
-  const same = !board || board.id === alight.id;
-  const meters = same ? 80 : Math.round(haversineMeters(alight, dest));
-  const minutes = same ? Math.max(2, waitMinutes) : Math.max(2, walkMinutes(meters));
+/** One leg made by one's own means, straight from here to there. */
+function ownLeg(kind, minutes, meters, from, to) {
+  const word = kind === "walk" ? atlasText("Marche", "Walk") : kind === "bike" ? atlasText("Vélo", "Bike") : atlasText("Auto", "Car");
   return {
-    kind: "walk",
+    kind,
     minutes,
-    meters,
-    label: `Marche ${formatMeters(meters)}`,
-    from: { lon: alight.lon, lat: alight.lat, name: alight.name, label: alight.name },
-    to: { lon: dest.lon, lat: dest.lat, name: dest.name, label: dest.name },
+    meters: Math.round(meters),
+    label: `${word} ${formatMeters(meters)}`,
+    from,
+    to,
     line: [
-      [alight.lon, alight.lat],
-      [dest.lon, dest.lat],
+      [from.lon, from.lat],
+      [to.lon, to.lat],
     ],
   };
 }
 
-/**
- * `transfers.txt` is parsed by the ingest and shipped in `atlas.transfers`
- * (745 rows for Québec, 361 for Sherbrooke at ccbb91e). This page read none of
- * them: the connection below was a flat 2 minutes, so a pair the agency
- * declares as needing 5 or 7 minutes got a plan the rider cannot make, and a
- * pair marked `transfer_type=3` (not possible) was still offered.
- *
- * `src/lib/planner.ts` carries the same rules for /api/plan. Keep the two in
- * step: this file is what riders load.
- */
-let transferRulesFor = null;
-function transferRules() {
-  const atlas = state.atlas;
-  if (!atlas) return { minMinutes: new Map(), forbidden: new Set() };
-  if (transferRulesFor && transferRulesFor.atlas === atlas) return transferRulesFor.rules;
-  const minMinutes = new Map();
-  const forbidden = new Set();
-  for (const row of atlas.transfers || []) {
-    if (!row || typeof row.from !== "string" || typeof row.to !== "string") continue;
-    const key = `${row.from}|${row.to}`;
-    if (Number(row.type) === 3) forbidden.add(key);
-    if (Number.isFinite(Number(row.sec)) && Number(row.sec) > 0) {
-      // Round up: 90 s is two minutes of a rider's day, not one.
-      const minutes = Math.ceil(Number(row.sec) / 60);
-      minMinutes.set(key, Math.max(minMinutes.get(key) || 0, minutes));
+/** A journey the schedule found, with what the map, the card and the watch face need of it. */
+function dressJourney(journey, clock) {
+  const legs = journey.legs.map((leg, i) => {
+    if (leg.kind === "transit") {
+      return {
+        ...leg,
+        clocks: [showTime(clock, leg.depart), showTime(clock, leg.arrive)],
+        // An instant means the same thing tomorrow; a minute of the day does not.
+        departAt: clock.origin + leg.depart * 60_000,
+        line: ridePath(state.net, leg, coordsFor),
+      };
     }
-  }
-  const rules = { minMinutes, forbidden };
-  transferRulesFor = { atlas, rules };
-  return rules;
-}
-
-function transferKeys(alight, board) {
-  const keys = [];
-  for (const a of lookupIds(alight)) for (const b of lookupIds(board)) keys.push(`${a}|${b}`);
-  return keys;
-}
-
-function nextDeparture(timetable, stop, routeId, dir, now, active, carriedOver, following) {
-  let best = null;
-  const rows = lookupIds(stop)
-    .flatMap((id) => timetable[id] || [])
-    .filter((row) => row.r === routeId && (row.d === dir || dir == null));
-  const consider = (depart, row) => {
-    if (depart != null && (!best || depart < best.depart)) best = { depart, headsign: row.h };
-  };
-  let ranToday = false;
-  for (const { services, shift } of servicePasses(active, carriedOver)) {
-    for (const row of rows) {
-      if (!row.s.some((s) => services.has(s))) continue;
-      if (shift === 0 && row.t.length > 0) ranToday = true;
-      // A carried-over pass only ever contributes the agency's 24:00+ trips.
-      const times = shift === 0 ? row.t : row.t.filter((t) => t >= 1440).map((t) => t - shift);
-      consider(times.find((t) => t >= now), row);
-    }
-  }
-  // Out of trips today: the first one tomorrow comes off tomorrow's calendar.
-  if (ranToday && following) {
-    for (const row of rows) {
-      if (!row.s.some((s) => following.has(s))) continue;
-      const tomorrow = row.t.find((t) => t + 1440 >= now);
-      consider(tomorrow == null ? null : tomorrow + 1440, row);
-    }
-  }
-  return best;
-}
-
-function planFromHere(from, destStop, now, active, carriedOver, following) {
-  if (!state.atlas || !from || !destStop) return [];
-  const routes = new Map(state.atlas.routes.map((r) => [r.id, r]));
-  const poles = liveStops();
-  const rapid = poles.filter((stop) => {
-    if (stop.kind === 1) return true;
-    if (stop.temporary) return true;
-    return (stop.routes || []).some((id) => {
-      const route = routes.get(id);
-      return route && (route.type === 1 || route.type === 2 || /^80/.test(route.shortName));
-    });
+    const walk = ownLeg("walk", leg.minutes, leg.meters, leg.from, leg.to);
+    const between = journey.legs[i - 1]?.kind === "transit" && journey.legs[i + 1]?.kind === "transit";
+    if (!between) return walk;
+    const here = atlasText("Correspondance au même arrêt", "Change at the same stop");
+    return { ...walk, label: leg.from.stopId === leg.to.stopId ? here : `${atlasText("Correspondance", "Change")} · ${walk.label}` };
   });
-  const origins = nearbyStops(poles, from, 900, 14).concat(nearbyStops(rapid, from, 1400, 8));
-  if (from.stopId) {
-    const seed = poles.find((s) => s.id === from.stopId);
-    if (seed) origins.unshift({ ...seed, meters: 0 });
-  }
-  const dests = nearbyStops(poles, destStop, 1200, 40).concat(nearbyStops(rapid, destStop, 1600, 16));
-  dests.unshift({ ...destStop, meters: 0 });
-  const found = [];
-  const seen = new Set();
-  for (const origin of origins) {
-    for (const dest of dests) {
-      if (origin.id === dest.id) continue;
-      const shared = (origin.routes || []).filter((id) => (dest.routes || []).includes(id));
-      for (const routeId of shared) {
-        const route = routes.get(routeId);
-        if (!route) continue;
-        for (const dir of route.dirs) {
-          const i = indexOnDir(dir.stops, origin);
-          const j = indexOnDir(dir.stops, dest);
-          if (i < 0 || j <= i) continue;
-          let ride = hopSum(dir.hops, i, j);
-          const detour = liveDetours().find((d) => !d.routeId || d.routeId === route.id);
-          if (detour) {
-            ride = applyDetour({
-              staticEncoded: dir.line,
-              hops: dir.hops,
-              stopIds: dir.stops,
-              fromIndex: i,
-              toIndex: j,
-              detour,
-            }).minutes;
-          }
-          const walk1 = haversineMeters(from, origin);
-          const walk2 = haversineMeters(dest, destStop);
-          const w1 = walk1 > 40 ? Math.max(1, Math.round(walk1 / 75)) : 0;
-          const w2 = walk2 > 40 ? Math.max(1, Math.round(walk2 / 75)) : 0;
-          // Search from the minute the rider can actually be at the stop. Searching
-          // from `now` and then clamping with Math.max names a boarding minute that
-          // is not a scheduled departure: the chosen bus has already gone.
-          const next = nextDeparture(state.timetable, origin, route.id, dir.id, now + w1, active, carriedOver, following);
-          if (!next) continue;
-          const board = next.depart;
-          const key = `${route.id}|${origin.id}|${dest.id}|${board}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          const legs = [];
-          if (w1 > 0) {
-            legs.push({
-              kind: "walk",
-              minutes: w1,
-              meters: Math.round(walk1),
-              label: `${atlasText("Marche", "Walk")} ${formatMeters(walk1)}`,
-              from: { lon: from.lon, lat: from.lat },
-              to: { lon: origin.lon, lat: origin.lat, name: origin.name, label: origin.name },
-              line: [
-                [from.lon, from.lat],
-                [origin.lon, origin.lat],
-              ],
-            });
-          }
-          legs.push({
-            kind: "transit",
-            minutes: ride,
-            shortName: route.shortName,
-            color: route.color,
-            textColor: route.textColor,
-            headsign: next.headsign || dir.headsign,
-            type: route.type,
-            routeId: route.id,
-            depart: board,
-            arrive: board + ride,
-            from: { lon: origin.lon, lat: origin.lat, name: origin.name, label: origin.name },
-            to: { lon: dest.lon, lat: dest.lat, name: dest.name, label: dest.name },
-            line: lineSlice(decodePolyline(dir.line), origin, dest),
-          });
-          if (w2 > 0) {
-            legs.push({
-              kind: "walk",
-              minutes: w2,
-              meters: Math.round(walk2),
-              label: `${atlasText("Marche", "Walk")} ${formatMeters(walk2)}`,
-              from: { lon: dest.lon, lat: dest.lat },
-              to: { lon: destStop.lon, lat: destStop.lat },
-              line: [
-                [dest.lon, dest.lat],
-                [destStop.lon, destStop.lat],
-              ],
-            });
-          }
-          found.push({
-            minutes: board + ride + w2 - now,
-            walkMeters: Math.round((w1 ? walk1 : 0) + (w2 ? walk2 : 0)),
-            depart: w1 > 0 ? now : board,
-            arrive: board + ride + w2,
-            legs,
-          });
-        }
-      }
-    }
-  }
-  const xOrigins = uniqStops(origins).slice(0, 6);
-  const xDests = uniqStops(dests).slice(0, 6);
-  const stopIndex = new Map(state.atlas.stops.map((s) => [s.id, s]));
-  for (const s of poles) stopIndex.set(s.id, s);
-  let xfers = 0;
-  transferSearch: for (const origin of xOrigins) {
-    for (const dest of xDests) {
-      if (origin.id === dest.id) continue;
-      for (const routeAId of (origin.routes || []).slice(0, 8)) {
-        for (const routeBId of (dest.routes || []).slice(0, 8)) {
-          if (routeAId === routeBId) continue;
-          const routeA = routes.get(routeAId);
-          const routeB = routes.get(routeBId);
-          if (!routeA || !routeB) continue;
-          for (const dirA of routeA.dirs) {
-            const iA = indexOnDir(dirA.stops, origin);
-            if (iA < 0) continue;
-            for (const dirB of routeB.dirs) {
-              const jB = indexOnDir(dirB.stops, dest);
-              if (jB < 0) continue;
-              let bestT = null;
-              for (let iT = iA + 1; iT < dirA.stops.length; iT++) {
-                const transferStop = stopIndex.get(dirA.stops[iT]);
-                if (!transferStop) continue;
-                const jT = indexOnDir(dirB.stops, transferStop);
-                if (jT < 0 || jT >= jB) continue;
-                if (!bestT || iT - iA + (jB - jT) < bestT.iT - iA + (jB - bestT.jT)) {
-                  bestT = { stop: transferStop, iT, jT };
-                }
-              }
-              if (
-                !bestT &&
-                (routeA.type === 1 || routeB.type === 1 || routeA.agencyId !== routeB.agencyId)
-              ) {
-                let walkGap = Infinity;
-                const aEnd = Math.min(dirA.stops.length, iA + 14);
-                for (let iT = iA + 1; iT < aEnd; iT++) {
-                  const stopA = stopIndex.get(dirA.stops[iT]);
-                  if (!stopA) continue;
-                  const bEnd = Math.min(jB, 18);
-                  for (let jT = 0; jT < bEnd; jT++) {
-                    const stopB = stopIndex.get(dirB.stops[jT]);
-                    if (!stopB || stopB.id === stopA.id) continue;
-                    const gapM = haversineMeters(stopA, stopB);
-                    if (gapM > 80 && gapM < 1300 && gapM < walkGap) {
-                      walkGap = gapM;
-                      bestT = { stop: stopA, walkTo: stopB, iT, jT };
-                    }
-                  }
-                }
-              }
-              if (!bestT) continue;
-              // app.js declares its own boardStop further down this block, so this
-              // reads the pair straight off bestT.
-              const xferRules = transferRules();
-              const xferKeys = transferKeys(bestT.stop, bestT.walkTo || bestT.stop);
-              if (xferKeys.some((key) => xferRules.forbidden.has(key))) continue;
-              // The agency's own minimum, where it declares one; 2 min otherwise.
-              const minConnect = Math.max(2, ...xferKeys.map((key) => xferRules.minMinutes.get(key) || 0));
-              const walk1 = haversineMeters(from, origin);
-              const w1 = walk1 > 40 ? Math.max(1, Math.round(walk1 / 75)) : 0;
-              // Same as the direct case: the first leg must leave at or after the
-              // minute the rider can reach the stop, not at or after `now`.
-              const nextA = nextDeparture(state.timetable, origin, routeA.id, dirA.id, now + w1, active, carriedOver, following);
-              if (!nextA) continue;
-              const rideA = hopSum(dirA.hops, iA, bestT.iT);
-              const boardA = nextA.depart;
-              const arriveA = boardA + rideA;
-              const nextB = nextDeparture(
-                state.timetable,
-                bestT.walkTo || bestT.stop,
-                routeB.id,
-                dirB.id,
-                arriveA + minConnect,
-                active,
-                carriedOver,
-                following,
-              );
-              if (!nextB) continue;
-              const rideB = hopSum(dirB.hops, bestT.jT, jB);
-              const boardB = Math.max(arriveA + minConnect, nextB.depart);
-              const arriveB = boardB + rideB;
-              const walk2 = haversineMeters(dest, destStop);
-              const w2 = walk2 > 40 ? Math.max(1, Math.round(walk2 / 75)) : 0;
-              const key = `xfer|${routeA.id}|${routeB.id}|${origin.id}|${bestT.stop.id}|${dest.id}|${boardA}`;
-              if (seen.has(key)) continue;
-              seen.add(key);
-              const gap = connectorWalk(bestT.stop, bestT.walkTo, boardB - arriveA);
-              const legs = [];
-              if (w1 > 0) {
-                legs.push({
-                  kind: "walk",
-                  minutes: w1,
-                  meters: Math.round(walk1),
-                  label: `Marche ${formatMeters(walk1)}`,
-                  from: { lon: from.lon, lat: from.lat },
-                  to: { lon: origin.lon, lat: origin.lat, name: origin.name, label: origin.name },
-                  line: [
-                    [from.lon, from.lat],
-                    [origin.lon, origin.lat],
-                  ],
-                });
-              }
-              legs.push({
-                kind: "transit",
-                minutes: rideA,
-                shortName: routeA.shortName,
-                color: routeA.color,
-                textColor: routeA.textColor,
-                headsign: nextA.headsign || dirA.headsign,
-                type: routeA.type,
-                routeId: routeA.id,
-                depart: boardA,
-                arrive: arriveA,
-                from: { lon: origin.lon, lat: origin.lat, name: origin.name, label: origin.name },
-                to: {
-                  lon: bestT.stop.lon,
-                  lat: bestT.stop.lat,
-                  name: bestT.stop.name,
-                  label: bestT.stop.name,
-                },
-                line: lineSlice(decodePolyline(dirA.line), origin, bestT.stop),
-              });
-              legs.push(gap);
-              const boardStop = bestT.walkTo || bestT.stop;
-              legs.push({
-                kind: "transit",
-                minutes: rideB,
-                shortName: routeB.shortName,
-                color: routeB.color,
-                textColor: routeB.textColor,
-                headsign: nextB.headsign || dirB.headsign,
-                type: routeB.type,
-                routeId: routeB.id,
-                depart: boardB,
-                arrive: arriveB,
-                from: { lon: boardStop.lon, lat: boardStop.lat, name: boardStop.name, label: boardStop.name },
-                to: { lon: dest.lon, lat: dest.lat, name: dest.name, label: dest.name },
-                line: lineSlice(decodePolyline(dirB.line), boardStop, dest),
-              });
-              if (w2 > 0) {
-                legs.push({
-                  kind: "walk",
-                  minutes: w2,
-                  meters: Math.round(walk2),
-                  label: `Marche ${formatMeters(walk2)}`,
-                  from: { lon: dest.lon, lat: dest.lat },
-                  to: { lon: destStop.lon, lat: destStop.lat },
-                  line: [
-                    [dest.lon, dest.lat],
-                    [destStop.lon, destStop.lat],
-                  ],
-                });
-              }
-              found.push({
-                minutes: arriveB + w2 - now,
-                walkMeters: Math.round((w1 ? walk1 : 0) + (w2 ? walk2 : 0) + gap.meters),
-                depart: w1 > 0 ? now : boardA,
-                arrive: arriveB + w2,
-                legs,
-              });
-              xfers += 1;
-              if (xfers > 18) break transferSearch;
-            }
-          }
-        }
-      }
-    }
-  }
+  return { ...journey, legs };
+}
+
+function planFromHere(from, destStop, clock) {
+  if (!state.net || !from || !destStop) return [];
+  const { now } = clock;
+  const to = { lon: destStop.lon, lat: destStop.lat, name: destStop.name, label: destStop.name, stopId: destStop.id };
+  const found = findJourneys(state.net, { from, to, clock, isClosed: closedStops() }).map((journey) => dressJourney(journey, clock));
+  const byOneself = (kind, mix, minutes, meters) => {
+    found.push({
+      id: kind,
+      minutes,
+      walkMeters: kind === "walk" ? Math.round(meters) : 0,
+      depart: now,
+      arrive: now + minutes,
+      mix,
+      legs: [ownLeg(kind, minutes, meters, from, to)],
+    });
+  };
   const walkM = haversineMeters(from, destStop);
-  if (Number.isFinite(walkM) && walkM <= 2800) {
-    const walkMin = walkMinutes(walkM);
-    const bikeMin = bikeMinutes(walkM);
-    if (walkMin > 0) {
-      found.push({
-        minutes: walkMin,
-        walkMeters: Math.round(walkM),
-        depart: now,
-        arrive: now + walkMin,
-        mix: "marche",
-        legs: [
-          {
-            kind: "walk",
-            minutes: walkMin,
-            meters: Math.round(walkM),
-            label: `${atlasText("Marche", "Walk")} ${formatMeters(walkM)}`,
-            from: { lon: from.lon, lat: from.lat },
-            to: { lon: destStop.lon, lat: destStop.lat },
-            line: [
-              [from.lon, from.lat],
-              [destStop.lon, destStop.lat],
-            ],
-          },
-        ],
-      });
-      found.push({
-        minutes: bikeMin,
-        walkMeters: 0,
-        depart: now,
-        arrive: now + bikeMin,
-        mix: "vélo",
-        legs: [
-          {
-            kind: "bike",
-            minutes: bikeMin,
-            meters: Math.round(walkM),
-            label: `${atlasText("Vélo", "Bike")} ${formatMeters(walkM)}`,
-            from: { lon: from.lon, lat: from.lat },
-            to: { lon: destStop.lon, lat: destStop.lat },
-            line: [
-              [from.lon, from.lat],
-              [destStop.lon, destStop.lat],
-            ],
-          },
-        ],
-      });
-    }
+  const walkMin = walkMinutes(walkM);
+  if (walkM <= 2800 && walkMin > 0) {
+    byOneself("walk", "marche", walkMin, walkM);
+    byOneself("bike", "vélo", bikeMinutes(walkM), walkM);
   }
-  if (Number.isFinite(walkM) && walkM >= 500 && walkM < 200000) {
-    const roadMin = roadMinutes(walkM);
-    const walkMin = walkMinutes(walkM);
-    if (roadMin > 0 && roadMin !== walkMin) {
-      found.push({
-        minutes: roadMin,
-        walkMeters: 0,
-        depart: now,
-        arrive: now + roadMin,
-        mix: "auto",
-        legs: [
-          {
-            kind: "road",
-            minutes: roadMin,
-            meters: Math.round(walkM),
-            label: `${atlasText("Auto", "Car")} ${formatMeters(walkM)}`,
-            from: { lon: from.lon, lat: from.lat },
-            to: { lon: destStop.lon, lat: destStop.lat },
-            line: [
-              [from.lon, from.lat],
-              [destStop.lon, destStop.lat],
-            ],
-          },
-        ],
-      });
-    }
-  }
+  const roadMin = roadMinutes(walkM);
+  if (walkM >= 500 && walkM < 200000 && roadMin > 0 && roadMin !== walkMin) byOneself("road", "auto", roadMin, walkM);
   return annotateTimeGaps(rankByDoorToDoor(found).slice(0, 8));
+}
+
+/** What a rider calls a line. An agency may file each variant, and each season, under an id of its own. */
+function lineOf(route) {
+  return `${route.agencyId}|${route.shortName}`;
+}
+
+/** Whether a route id names the line the rider chose. */
+function onChosenLine(routeId) {
+  if (!state.routeId || !state.net) return false;
+  const [chosen, other] = [state.routeId, routeId].map((id) => state.net.routes.get(id));
+  return routeId === state.routeId || Boolean(chosen && other && lineOf(chosen) === lineOf(other));
 }
 
 function nearbyLines(atlas, here, dest, radiusM = 1200) {
@@ -1004,25 +684,19 @@ function nearbyLines(atlas, here, dest, radiusM = 1200) {
   const poles = atlas === state.atlas ? liveStops() : atlas.stops;
   const near = nearbyStops(poles, here, radiusM, 24);
   if (!near.length) return [];
-  const destRouteIds = new Set();
-  if (dest && Number.isFinite(dest.lon) && Number.isFinite(dest.lat)) {
-    for (const stop of nearbyStops(poles, dest, 900, 16)) {
-      for (const id of stop.routes || []) destRouteIds.add(id);
-    }
-  }
   const routes = new Map(atlas.routes.map((r) => [r.id, r]));
+  const linesOf = (stop) => (stop.routes || []).flatMap((id) => (routes.has(id) ? [lineOf(routes.get(id))] : []));
+  const reachesDest = dest && Number.isFinite(dest.lon) && Number.isFinite(dest.lat);
+  const destLines = new Set(reachesDest ? nearbyStops(poles, dest, 900, 16).flatMap(linesOf) : []);
   const best = new Map();
   for (const stop of near) {
     for (const routeId of stop.routes || []) {
       const route = routes.get(routeId);
       if (!route || !route.shortName) continue;
-      const towardDest = destRouteIds.has(routeId);
-      const prev = best.get(routeId);
-      if (prev && prev.meters <= stop.meters) {
-        if (towardDest) prev.towardDest = true;
-        continue;
-      }
-      best.set(routeId, {
+      const line = lineOf(route);
+      const prev = best.get(line);
+      if (prev && prev.meters <= stop.meters) continue;
+      best.set(line, {
         routeId: route.id,
         shortName: route.shortName,
         color: route.color,
@@ -1030,7 +704,7 @@ function nearbyLines(atlas, here, dest, radiusM = 1200) {
         type: route.type,
         meters: stop.meters,
         stopId: stop.id,
-        towardDest,
+        towardDest: destLines.has(line),
       });
     }
   }
@@ -1043,28 +717,23 @@ function nearbyLines(atlas, here, dest, radiusM = 1200) {
   });
 }
 
-function nextDueOnLine(atlas, timetable, here, routeId, now, active, limit = 12, carriedOver, following) {
-  if (!here || !routeId) return [];
-  const route = atlas.routes.find((r) => r.id === routeId);
-  if (!route) return [];
-  const poles = atlas === state.atlas ? liveStops() : atlas.stops;
-  const near = nearbyStops(poles, here, 700, 16).filter((s) => (s.routes || []).includes(routeId));
+/** The next departures of the chosen line, one row a direction, at the closest stop that has any. */
+function nextDueOnLine(here, clock, limit = 12) {
+  if (!here || !state.net || !state.routeId) return [];
+  const isClosed = closedStops();
+  const near = nearbyStops(liveStops(), here, 700, 16).filter((stop) => (stop.routes || []).some(onChosenLine));
   const rows = [];
   for (const stop of near) {
-    for (const row of scheduleAtStop(atlas, timetable, stop, now, active, carriedOver, following)) {
-      if (row.routeId !== routeId) continue;
+    for (const row of boardAt(state.net, stop, clock, { isClosed })) {
+      if (!onChosenLine(row.routeId)) continue;
       rows.push({
-        routeId: route.id,
-        shortName: route.shortName,
-        color: route.color,
-        textColor: route.textColor,
+        ...row,
+        routeId: state.routeId,
         stopId: stop.id,
         stopName: stop.name,
         meters: stop.meters,
-        headsign: row.headsign,
-        depart: row.depart,
-        wait: row.depart - now,
-        clocks: (row.times || []).map(formatClock),
+        clocks: row.times.map((minute) => showTime(clock, minute)),
+        departsAt: row.times.map((minute) => clock.origin + minute * 60_000),
       });
     }
   }
@@ -1094,15 +763,26 @@ function formatRelative(wait) {
   return m === 0 ? `${h} h` : `${h} h ${m}`;
 }
 
+/** Where a trip starts: where the rider is, else the stop they opened. The centre of the city is nobody's choice. */
+function startPoint() {
+  const here = state.here;
+  if (here && here.source !== "map" && Number.isFinite(here.lon) && Number.isFinite(here.lat)) return here;
+  return state.stop || here || null;
+}
+
 function riderPoint() {
-  if (state.here && Number.isFinite(state.here.lon) && Number.isFinite(state.here.lat)) {
-    return { lon: state.here.lon, lat: state.here.lat, source: state.here.source };
-  }
-  if (state.stop) return { lon: state.stop.lon, lat: state.stop.lat, stopId: state.stop.id };
+  const start = startPoint();
+  if (start && start === state.stop) return stopPoint(start);
+  if (start && Number.isFinite(start.lon) && Number.isFinite(start.lat)) return { lon: start.lon, lat: start.lat, source: start.source };
   return { lon: state.camera.lon, lat: state.camera.lat };
 }
 
-function originDescription() {
+function stopPoint(stop) {
+  return { lon: stop.lon, lat: stop.lat, stopId: stop.id, name: stop.name, label: stop.name };
+}
+
+function originDescription(start = startPoint()) {
+  if (start && start === state.stop) return `${atlasText("l’arrêt", "the stop")} ${escapeHtml(start.name)}`;
   if (state.here?.source === "gps") return atlasText("ta dernière position reçue", "your last received location");
   if (state.here?.source === "manual") return atlasText("ton départ choisi", "your chosen starting point");
   return atlasText("le centre de la carte par défaut", "the default map centre");
@@ -1110,7 +790,7 @@ function originDescription() {
 
 function boardPoint() {
   if (state.stop && Number.isFinite(state.stop.lon) && Number.isFinite(state.stop.lat)) {
-    return { lon: state.stop.lon, lat: state.stop.lat, stopId: state.stop.id };
+    return stopPoint(state.stop);
   }
   return riderPoint();
 }
@@ -1122,33 +802,6 @@ function pickPois(candidates, budget) {
     .filter((poi) => Number.isFinite(poi.popularity) && Number.isFinite(poi.lon) && Number.isFinite(poi.lat))
     .sort((a, b) => b.popularity - a.popularity || String(a.name).localeCompare(String(b.name), "fr"))
     .slice(0, n);
-}
-
-function fingerprintFromMeta(meta) {
-  return {
-    city: String(meta.city || ""),
-    version: String(meta.version || ""),
-    updated: String(meta.updated || ""),
-    counts: meta.counts,
-  };
-}
-
-function feedIsStale(local, remote, opts = {}) {
-  if (opts.userDeclared) return true;
-  if (remote.version && remote.version !== local.version) return true;
-  if (remote.updated && remote.updated !== local.updated) return true;
-  if (
-    remote.counts &&
-    local.counts &&
-    (remote.counts.routes !== local.counts.routes || remote.counts.stops !== local.counts.stops)
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function shouldFetchZip(local, remote, opts = {}) {
-  return feedIsStale(local, remote, opts);
 }
 
 function parseRealtimePayload(raw) {
@@ -1232,7 +885,8 @@ function parseRealtimePayload(raw) {
               else detours.push({ routeId, skipStopIds: [stopId] });
             }
           }
-        } else {
+        } else if (!canceled || !(trip.trip_id || trip.tripId)) {
+          // One cancelled trip that names no stop says nothing about the rest of its line.
           updates.push({ routeId, canceled: Boolean(canceled) });
         }
       }
@@ -1281,8 +935,9 @@ const RT_URLS = {
 };
 
 async function loadRealtime() {
-  const localUrl = new URL(`./data/${state.city}/realtime.json`, import.meta.url).href;
-  const urls = [localUrl, ...(RT_URLS[state.city] || [])];
+  const city = state.city;
+  const localUrl = new URL(`./data/${city}/realtime.json`, import.meta.url).href;
+  const urls = [localUrl, ...(RT_URLS[city] || [])];
   let updates = [];
   let vehicles = [];
   let shapes = {};
@@ -1299,6 +954,7 @@ async function loadRealtime() {
       /* CORS or missing feed */
     }
   }
+  if (city !== state.city) return;
   state.tripUpdates = updates;
   state.vehicles = vehicles;
   state.shapePatches = shapes;
@@ -1398,38 +1054,6 @@ function prepareAtlas(atlas) {
   return atlas;
 }
 
-function applyDetour(input) {
-  const hops = input.hops || [];
-  let staticMinutes = 1;
-  for (let i = input.fromIndex; i < input.toIndex && i < hops.length; i++) staticMinutes += hops[i];
-  staticMinutes = Math.max(1, staticMinutes - 1 + (hops[input.fromIndex] ? 0 : 0));
-  staticMinutes = 0;
-  for (let i = input.fromIndex; i < input.toIndex && i < hops.length; i++) staticMinutes += hops[i];
-  staticMinutes = Math.max(1, staticMinutes);
-  const detour = input.detour || {};
-  const skip = new Set(detour.skipStopIds || []);
-  let minutes = staticMinutes;
-  if (skip.size) {
-    let n = 0;
-    for (let i = input.fromIndex; i < input.toIndex && i < hops.length; i++) {
-      n += hops[i];
-      const dest = (input.stopIds || [])[i + 1];
-      if (dest && skip.has(dest)) n += 4;
-    }
-    minutes = Math.max(staticMinutes + 1, n);
-  }
-  if (Number.isFinite(detour.extraMinutes)) minutes = Math.max(1, minutes + detour.extraMinutes);
-  if (detour.shape) {
-    const line = decodePolyline(detour.shape);
-    let meters = 0;
-    for (let i = 1; i < line.length; i++) meters += haversineMeters({ lon: line[i - 1][0], lat: line[i - 1][1] }, { lon: line[i][0], lat: line[i][1] });
-    minutes = Math.max(1, Math.round(meters / 280)) + (detour.extraMinutes || 0) + skip.size * 2;
-    if (minutes === staticMinutes) minutes = staticMinutes + 1;
-    return { line, minutes, staticMinutes };
-  }
-  return { line: decodePolyline(input.staticEncoded), minutes, staticMinutes };
-}
-
 const SHEET_IDLE_MS = 12000;
 let sheetIdle = 0;
 
@@ -1473,12 +1097,17 @@ function setSheetOpen(open) {
 function armSheetIdle() {
   clearTimeout(sheetIdle);
   sheetIdle = setTimeout(() => {
-    if (sheetHasFocus()) {
+    if (sheetHasFocus() || sheetHasAnswer()) {
       armSheetIdle();
       return;
     }
     minimizeSheet();
   }, SHEET_IDLE_MS);
+}
+
+/** A board, the next departures or a trip on show is there to be read, however long that takes. */
+function sheetHasAnswer() {
+  return ["board", "due", "trips"].some((id) => document.getElementById(id)?.hidden === false);
 }
 
 function bumpSheet() {
@@ -1499,20 +1128,17 @@ function paintMapHud() {
   if (!hud) return;
   if (state.sheetOpen) {
     hud.hidden = true;
-    hud.innerHTML = "";
+    setHtml(hud, "");
     return;
   }
   hud.hidden = false;
   const stop = state.stop || (state.atlas && riderPoint() ? nearbyStops(liveStops(), riderPoint(), 400, 1)[0] : null);
-  const now = clockMinutes();
   let dueLine = atlasText("Touche un arrêt sur la carte.", "Tap a stop on the map.");
-  if (stop && state.atlas && state.timetable) {
-    const active = activeServiceIndexes(state.atlas, new Date());
-    const carriedOver = previousServiceIndexes(state.atlas, new Date());
-    const following = followingServiceIndexes(state.atlas, new Date());
-    const rows = scheduleAtStop(state.atlas, state.timetable, stop, now, active, carriedOver, following).slice(0, 3);
+  if (stop && state.net) {
+    const clock = currentClock();
+    const rows = boardAt(state.net, stop, clock, { isClosed: closedStops() }).slice(0, 3);
     dueLine = rows.length
-      ? rows.map((row) => `${row.shortName} ${formatClock(row.depart)}`).join(" · ")
+      ? rows.map((row) => `${row.shortName} ${row.tomorrow ? atlasText("demain ", "tomorrow ") : ""}${showTime(clock, row.depart)}`).join(" · ")
       : atlasText("Aucun passage maintenant.", "No departures right now.");
   }
   const title = stop
@@ -1522,9 +1148,9 @@ function paintMapHud() {
       : atlasText("Carte", "Map");
   const trip = currentTrip();
   const extra = trip ? `${trip.minutes} min · ${tripMix(trip)}` : "";
-  hud.innerHTML = `<div class="hud-title">${escapeHtml(title)}</div>
+  setHtml(hud, `<div class="hud-title">${escapeHtml(title)}</div>
     <div class="hud-due">${escapeHtml(dueLine)}</div>
-    ${extra ? `<div class="hud-trip">${escapeHtml(extra)}</div>` : ""}`;
+    ${extra ? `<div class="hud-trip">${escapeHtml(extra)}</div>` : ""}`);
 }
 
 function inspectMapPoint(cx, cy) {
@@ -1536,7 +1162,7 @@ function inspectMapPoint(cx, cy) {
   let bestD = 28;
   for (const stop of liveStops()) {
     if (stop.kind === 2) continue;
-    if (!stop.temporary && state.timetable && !stopHasService(stop, state.timetable)) continue;
+    if (!stop.temporary && !stopHasService(stop)) continue;
     const [x, y] = worldToScreen(stop.lon, stop.lat, state.camera, w, h);
     let d = Math.hypot(x - cx, y - cy);
     if (stop.kind === 1 && pitch > 0.15) {
@@ -1554,8 +1180,7 @@ function inspectMapPoint(cx, cy) {
     return;
   }
   const origin = riderPoint();
-  best.meters = origin ? Math.round(haversineMeters(origin, best) * 10) / 10 : undefined;
-  state.stop = best;
+  state.stop = { ...best, meters: origin ? Math.round(haversineMeters(origin, best) * 10) / 10 : undefined };
   paintMapHud();
   renderLines();
   if (state.routeId) renderDue();
@@ -1582,9 +1207,10 @@ function applyTheme(mode) {
 }
 
 async function loadPois() {
+  const city = state.city;
   try {
     let table = null;
-    for (const url of [new URL(`./data/${state.city}/pois.json`, import.meta.url), new URL("./data/pois.json", import.meta.url)]) {
+    for (const url of [new URL(`./data/${city}/pois.json`, import.meta.url), new URL("./data/pois.json", import.meta.url)]) {
       try {
         table = await fetchJsonLimited(url, {}, 2 * 1024 * 1024);
         break;
@@ -1593,10 +1219,12 @@ async function loadPois() {
       }
     }
     if (!table) throw new Error("POI data unavailable");
-    const cityPlaces = (table.places || []).filter((poi) => !poi.city || poi.city === state.city);
+    if (city !== state.city) return;
+    const cityPlaces = (table.places || []).filter((poi) => !poi.city || poi.city === city);
     state.searchPois = cityPlaces.slice(0, 2000);
     state.pois = pickPois(cityPlaces, table.budget || 8);
   } catch {
+    if (city !== state.city) return;
     state.pois = [];
     state.searchPois = [];
   }
@@ -1673,76 +1301,62 @@ async function loadCityIndex() {
   }
 }
 
-async function refreshFeeds(userDeclared) {
+/**
+ * Look for a newer publication of the city's schedule. Asked by the rider, it
+ * says how that went; on its own, once an hour, it only speaks through the times
+ * it changes. After a city that failed to load, this is what tries it again.
+ */
+async function refreshFeeds(asked) {
   const btn = document.getElementById("refresh");
-  toolStatus(atlasText("Lecture des flux officiels…", "Reading official feeds…"));
-  if (btn) {
-    btn.classList.add("busy");
-    btn.classList.remove("ok", "err");
-    btn.title = "…";
-    btn.setAttribute("aria-busy", "true");
-  }
+  const say = (busy, kind, title, message) => {
+    if (!asked) return;
+    toolStatus(message, kind);
+    if (!btn) return;
+    btn.classList.toggle("busy", busy);
+    btn.classList.toggle("ok", kind === "ok");
+    btn.classList.toggle("err", kind === "err");
+    btn.title = title;
+    btn.setAttribute("aria-busy", String(busy));
+    btn.setAttribute("aria-label", title);
+  };
+  const city = state.wantedCity || state.city;
+  say(true, undefined, "…", atlasText("Lecture des flux officiels…", "Reading official feeds…"));
+  feedsReadAt = Date.now();
   try {
-    const meta = await fetchJsonLimited(new URL(`./data/${state.city}/meta.json?t=${Date.now()}`, import.meta.url), {}, 512 * 1024);
-    const local = fingerprintFromMeta(state.atlas?.meta || meta);
-    const remote = fingerprintFromMeta(meta);
-    if (shouldFetchZip(local, remote, { userDeclared: Boolean(userDeclared) })) {
-      await loadCity(state.city);
-    }
-    await loadPois();
-    await loadRealtime();
-    if (state.dest) openPlan(state.dest, true);
-    if (state.routeId) renderDue();
+    const meta = await fetchJsonLimited(new URL(`./data/${city}/meta.json?t=${Date.now()}`, import.meta.url), {}, 512 * 1024);
+    if (city !== state.city || !state.atlas || meta.build !== state.atlas.meta.build) await loadCity(city, "no-cache");
+    else await Promise.allSettled([loadRealtime(), loadBikes()]);
+    repaintTimes();
     renderNearby();
     requestDraw();
-    if (btn) {
-      btn.classList.remove("busy");
-      btn.classList.add("ok");
-      btn.title = atlasText("À jour", "Up to date");
-      toolStatus(atlasText("Horaires à jour.", "Schedules updated."), "ok");
-      btn.setAttribute("aria-busy", "false");
-      btn.setAttribute("aria-label", atlasText("À jour", "Up to date"));
-    }
+    say(false, "ok", atlasText("À jour", "Up to date"), atlasText("Horaires à jour.", "Schedules updated."));
   } catch {
-    toolStatus(atlasText("Réseau indisponible. Réessaie.", "Network unavailable. Try again."), "err");
-    if (btn) {
-      btn.classList.remove("busy");
-      btn.classList.add("err");
-      btn.title = atlasText("Actualiser", "Refresh");
-      btn.setAttribute("aria-busy", "false");
-      btn.setAttribute("aria-label", atlasText("Actualiser", "Refresh"));
-    }
+    say(false, "err", atlasText("Actualiser", "Refresh"), atlasText("Réseau indisponible. Réessaie.", "Network unavailable. Try again."));
   }
 }
 
-function yyyymmdd(date) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: TZ,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(date);
-  return (
-    parts.find((p) => p.type === "year").value +
-    parts.find((p) => p.type === "month").value +
-    parts.find((p) => p.type === "day").value
-  );
+/** How often a page left open looks for a newer publication. */
+const FEED_CHECK_MS = 60 * 60_000;
+let feedsReadAt = Date.now();
+let minuteShown = 0;
+
+/** Everything on the page that names a time, said again for this minute. */
+function repaintTimes() {
+  if (!state.net) return;
+  if (document.getElementById("board")?.hidden === false) paintBoard(state.stop);
+  renderDue();
+  if (state.dest && !state.navigating) openPlan(state.dest, true);
+  paintMapHud();
 }
 
-function weekdayMon0(date) {
-  const name = new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short" }).format(date);
-  return { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 }[name] ?? 0;
-}
-
-function minutesOfDay(date) {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: TZ,
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(date);
-  return Number(parts.find((p) => p.type === "hour").value) * 60 +
-    Number(parts.find((p) => p.type === "minute").value);
+/** Run every few seconds, and as soon as the rider comes back to the page. */
+function followClock() {
+  const minute = Math.floor(Date.now() / 60_000);
+  if (minute === minuteShown || document.hidden) return;
+  minuteShown = minute;
+  fillClockInput();
+  repaintTimes();
+  if (Date.now() - feedsReadAt > FEED_CHECK_MS) refreshFeeds(false);
 }
 
 let hour12Cache = null;
@@ -1778,130 +1392,6 @@ function formatMeters(meters) {
   if (!Number.isFinite(meters)) return "";
   if (meters < 950) return `${Math.round(meters)} m`;
   return `${(meters / 1000).toFixed(1)} km`;
-}
-
-/** The calendar of the civil day `days` away, never `days` x 24 h of milliseconds away. */
-function serviceIndexesDaysAway(atlas, date, days) {
-  const stamp = yyyymmdd(date);
-  const utcMidnight = Date.UTC(
-    Number(stamp.slice(0, 4)),
-    Number(stamp.slice(4, 6)) - 1,
-    Number(stamp.slice(6, 8)),
-  );
-  // 17:00 UTC is inside the civil day in Montréal year-round (noon EST, 13:00 EDT).
-  return activeServiceIndexes(atlas, new Date(utcMidnight + days * 86400000 + 17 * 3600000));
-}
-
-/**
- * GTFS encodes service after midnight as 24:00+ on the PREVIOUS service date,
- * so a board read at 00:15 must consult yesterday's calendar too. The step
- * back is taken on the civil date: subtracting 24 h of milliseconds lands two
- * civil days back in the hour after a spring-forward.
- */
-function previousServiceIndexes(atlas, date) {
-  return serviceIndexesDaysAway(atlas, date, -1);
-}
-
-/**
- * Tomorrow's calendar, for the "first departure tomorrow" a board falls back to
- * once a line has run out. Tomorrow is not a copy of today: on the evening of
- * 24 December, Sherbrooke and Trois-Rivières have no buses at all the next day.
- */
-function followingServiceIndexes(atlas, date) {
-  return serviceIndexesDaysAway(atlas, date, 1);
-}
-
-/** Service-day passes. `shift` is subtracted from the stored GTFS minute. */
-function servicePasses(active, carriedOver) {
-  const passes = [{ services: active, shift: 0 }];
-  if (carriedOver && carriedOver.size > 0) passes.unshift({ services: carriedOver, shift: 1440 });
-  return passes;
-}
-
-function activeServiceIndexes(atlas, date) {
-  const stamp = yyyymmdd(date);
-  const dow = weekdayMon0(date);
-  const byName = new Map(atlas.services.map((id, i) => [id, i]));
-  const active = new Set();
-  for (const row of atlas.calendar) {
-    if (stamp < row.start || stamp > row.end) continue;
-    if (row.days[dow] !== 1) continue;
-    const idx = byName.get(row.id);
-    if (idx != null) active.add(idx);
-  }
-  for (const row of atlas.exceptions) {
-    if (row.date !== stamp) continue;
-    const idx = byName.get(row.id);
-    if (idx == null) continue;
-    if (row.type === 1) active.add(idx);
-    if (row.type === 2) active.delete(idx);
-  }
-  const dailyIdx = byName.get(`${stamp}daily`);
-  if (dailyIdx != null) active.add(dailyIdx);
-  return active;
-}
-
-function lookupIds(stop) {
-  const ids = [stop.id];
-  if (stop.children) ids.push(...stop.children);
-  if (stop.parent) ids.push(stop.parent);
-  return ids;
-}
-
-function scheduleAtStop(atlas, timetable, stop, now, active, carriedOver, following) {
-  const routes = new Map(atlas.routes.map((r) => [r.id, r]));
-  const rows = [];
-  const lineOf = (route, entry) => `${route.id}|${entry.h || route.longName}`;
-  const ranToday = new Set();
-  const stillToCome = new Set();
-  const push = (route, entry, times) => {
-    rows.push({
-      routeId: route.id,
-      shortName: route.shortName,
-      color: route.color,
-      textColor: route.textColor,
-      headsign: entry.h || route.longName,
-      depart: times[0],
-      times,
-    });
-  };
-  for (const { services, shift } of servicePasses(active, carriedOver)) {
-    for (const id of lookupIds(stop)) {
-      for (const entry of timetable[id] || []) {
-        if (!entry.s.some((s) => services.has(s))) continue;
-        const route = routes.get(entry.r);
-        if (!route) continue;
-        // A carried-over pass only ever contributes the agency's 24:00+ trips.
-        const minutes = shift === 0 ? entry.t : entry.t.filter((t) => t >= 1440).map((t) => t - shift);
-        if (shift === 0 && minutes.length) ranToday.add(lineOf(route, entry));
-        const upcoming = minutes.filter((t) => t >= now).slice(0, 6);
-        if (!upcoming.length) continue;
-        stillToCome.add(lineOf(route, entry));
-        push(route, entry, upcoming);
-      }
-    }
-  }
-  // A line that ran today and has run out shows its first trip tomorrow, read off
-  // tomorrow's calendar. No bus tomorrow, no row.
-  for (const id of following ? lookupIds(stop) : []) {
-    for (const entry of timetable[id] || []) {
-      if (!entry.t.length || !entry.s.some((s) => following.has(s))) continue;
-      const route = routes.get(entry.r);
-      if (!route) continue;
-      const line = lineOf(route, entry);
-      if (ranToday.has(line) && !stillToCome.has(line)) push(route, entry, [entry.t[0] + 1440]);
-    }
-  }
-  rows.sort((a, b) => a.depart - b.depart);
-  const seen = new Set();
-  const unique = [];
-  for (const row of rows) {
-    const key = `${row.routeId}|${row.headsign}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(row);
-  }
-  return unique.slice(0, 32);
 }
 
 function decodePolyline(encoded, precision = 5) {
@@ -1974,39 +1464,68 @@ function setPitch(value) {
 }
 
 let cityLoadRequest = 0;
-async function loadCity(city) {
-  const request = ++cityLoadRequest;
+
+/** A city's two files are published together. If a cache still holds one of the last pair, ask for both afresh. */
+async function fetchNetwork(city, cache) {
   const base = new URL("./data/" + city + "/", import.meta.url);
-  const [atlas, timetable] = await Promise.all([
-    fetchJsonLimited(new URL("atlas.json", base), {}, 32 * 1024 * 1024),
-    fetchJsonLimited(new URL("timetable.json", base), {}, 32 * 1024 * 1024),
-  ]);
+  const read = (name) => fetchJsonLimited(new URL(`${name}.json`, base), { cache }, 32 * 1024 * 1024);
+  const [atlas, trips] = await Promise.all([read("atlas"), read("trips")]);
+  try {
+    return openNetwork(atlas, trips);
+  } catch (error) {
+    if (!(error instanceof MismatchedFiles) || cache === "reload") throw error;
+    return fetchNetwork(city, "reload");
+  }
+}
+
+async function loadCity(city, cache = "default") {
+  const request = ++cityLoadRequest;
+  state.wantedCity = city;
+  let net;
+  try {
+    net = await fetchNetwork(city, cache);
+  } catch (error) {
+    // The rider has gone on to another city: that this one failed is no news.
+    if (request !== cityLoadRequest) return false;
+    throw error;
+  }
   if (request !== cityLoadRequest) return false;
+  const { atlas } = net;
+  const arriving = city !== state.city || !state.atlas;
+  if (arriving) clearSelection();
   prepareAtlas(atlas);
   state.city = city;
   state.atlas = atlas;
-  state.timetable = timetable;
+  state.net = net;
   paintCityButtons();
-  state.buildings = [];
-  buildingKey = "";
   lineCache.clear();
-  if (!state.selectingOrigin) {
-    state.camera = {
-      lon: atlas.meta.center[0],
-      lat: atlas.meta.center[1],
-      zoom: atlas.meta.zoom,
-      pitch: state.camera.pitch || 0,
-    };
-    state.userMoved = false;
-    cancelFlight();
-    state.here = pinHereForCity(state.here, {
-      lon: atlas.meta.center[0],
-      lat: atlas.meta.center[1],
-    });
+  if (!arriving) {
+    // A newer publication of the same city. The rider stays where they were, if that still exists.
+    if (state.stop) state.stop = findStop(state.stop.id) || null;
+    if (state.dest) state.dest = findStop(state.dest.id) || state.dest;
+    if (!net.routes.has(state.routeId)) state.routeId = null;
+    if (!state.stop) document.getElementById("board").hidden = true;
+  } else {
+    state.buildings = [];
+    buildingKey = "";
+    if (!state.selectingOrigin) {
+      state.camera = {
+        lon: atlas.meta.center[0],
+        lat: atlas.meta.center[1],
+        zoom: atlas.meta.zoom,
+        pitch: state.camera.pitch || 0,
+      };
+      state.userMoved = false;
+      cancelFlight();
+      state.here = pinHereForCity(state.here, {
+        lon: atlas.meta.center[0],
+        lat: atlas.meta.center[1],
+      });
+    }
   }
   paintHereButton();
   paintGeoAsk();
-  document.getElementById("attr").textContent = atlas.meta.attribution;
+  paintSources();
   hideLoadError();
   renderNearby();
   renderLines();
@@ -2027,7 +1546,7 @@ async function loadCity(city) {
 function showLoadError(err) {
   const box = document.getElementById("load-err");
   if (!box) return;
-  const why = err && err.message ? err.message : "réseau";
+  const why = err && err.name !== "AbortError" && err.message ? err.message : atlasText("réseau", "network");
   box.hidden = false;
   box.textContent = atlasText(`Horaires indisponibles (${why}). Touche Actualiser.`, `Schedules unavailable (${why}). Tap Refresh.`);
 }
@@ -2123,14 +1642,15 @@ function renderLines() {
   const dest = state.dest;
   let lines = nearbyLines(state.atlas, here, dest);
   if (state.stop && (state.stop.routes || []).length) {
-    const official = new Set(state.stop.routes);
-    const served = lines.filter((line) => official.has(line.routeId));
+    const routeOf = (id) => state.net?.routes.get(id);
+    const official = new Set(state.stop.routes.flatMap((id) => (routeOf(id) ? [lineOf(routeOf(id))] : [])));
+    const served = lines.filter((line) => official.has(lineOf(routeOf(line.routeId))));
     if (served.length) lines = served;
   }
   box.innerHTML = lines
     .slice(0, 16)
     .map((line) => {
-      const on = state.routeId === line.routeId ? " on" : "";
+      const on = onChosenLine(line.routeId) ? " on" : "";
       const kind = line.type === 1 ? "metro" : line.towardDest ? atlasText("vers", "toward") : "";
       return `<button type="button" class="${on}" role="option" aria-selected="${on ? "true" : "false"}" data-id="${escapeHtml(line.routeId)}" style="background:${safeColor(line.color)};color:${safeColor(line.textColor, "#ffffff")}" title="${escapeHtml(line.shortName)}">${escapeHtml(line.shortName)}${kind ? ` <span class="meta">${kind}</span>` : ""}</button>`;
     })
@@ -2147,39 +1667,37 @@ function renderLines() {
 
 function renderDue() {
   const box = document.getElementById("due");
-  if (!box || !state.atlas || !state.routeId) {
+  if (!box || !state.net || !state.routeId) {
     if (box) box.hidden = true;
     return;
   }
-  const now = clockMinutes();
-  const active = activeServiceIndexes(state.atlas, new Date());
-  const carriedOver = previousServiceIndexes(state.atlas, new Date());
-  const following = followingServiceIndexes(state.atlas, new Date());
-  const scheduled = nextDueOnLine(state.atlas, state.timetable, boardPoint(), state.routeId, now, active, 12, carriedOver, following);
+  const clock = currentClock();
+  const { now } = clock;
+  const at = `${dayWord()}${showTime(clock, now)}`;
+  const scheduled = nextDueOnLine(boardPoint(), clock);
   const official = applyTripUpdatesToDue(scheduled, state.tripUpdates || [], now);
   const fused = fuseSelectedRoute(official[0]?.depart ?? now);
-  const due = applyFusedEtaToDue(official, fused, now);
+  const due = applyFusedEtaToDue(official, fused, now, prefersHour12());
   const notice = detourAlertHtml(activeDetourForRoute(state.routeId));
+  const title = `<h2>${atlasText("Prochains", "Next departures")}</h2>`;
   state.fusedVehicle = fused;
   box.hidden = false;
   if (!due.length) {
-    box.innerHTML = notice + `<h2>${atlasText("Prochains", "Next departures")}</h2><p class="lead">${atlasText(`Aucun passage de cette ligne à ${formatClock(now)} près d'ici.`, `No departures for this route at ${formatClock(now)} nearby.`)}</p>`;
+    setHtml(box, `${notice}${title}<p class="lead">${atlasText(`Aucun passage de cette ligne à ${at} près d'ici.`, `No departures for this route at ${at} nearby.`)}</p>`);
     return;
   }
-  box.innerHTML =
-    notice + `<h2>${atlasText("Prochains", "Next departures")}</h2><p class="lead">${atlasText(`À ${formatClock(now)}, près de ${originDescription()}. Horaires officiels.`, `At ${formatClock(now)}, near ${originDescription()}. Official schedules.`)}</p>` +
-    due
-      .map(
-        (row) => `<div class="row">
+  const near = originDescription(state.stop || undefined);
+  const rows = due.map(
+    (row) => `<div class="row">
           <span class="badge" style="background:${safeColor(row.color)};color:${safeColor(row.textColor, "#ffffff")}">${escapeHtml(row.shortName)}</span>
           <div>
             <div class="wait">${escapeHtml(formatRelative(row.wait))}</div>
             <div>${escapeHtml(row.headsign)}</div>
-            <div class="times">${escapeHtml(row.stopName)} · ${formatMeters(row.meters)} · ${row.clocks.join("  ")}</div>
+            <div class="times">${escapeHtml(row.stopName)} · ${formatMeters(row.meters)} · ${row.tomorrow ? atlasText("demain ", "tomorrow ") : ""}${row.clocks.join("  ")}</div>
           </div>
         </div>`,
-      )
-      .join("");
+  );
+  setHtml(box, `${notice}${title}<p class="lead">${atlasText(`À ${at}, près de ${near}. Horaires officiels.`, `At ${at}, near ${near}. Official schedules.`)}</p>${rows.join("")}`);
 }
 
 function pickDest(destStop) {
@@ -2213,7 +1731,8 @@ function renderNearby() {
 }
 
 async function loadBikes() {
-  const spec = BIKE_FEEDS[state.city];
+  const city = state.city;
+  const spec = BIKE_FEEDS[city];
   const title = document.getElementById("bikes-title");
   if (title && spec) title.textContent = `${spec.label} ${atlasText("à proximité", "nearby")}`;
   if (!spec) {
@@ -2226,17 +1745,15 @@ async function loadBikes() {
     const origin = new URL(spec.gbfs).origin;
     const infoUrl = feedUrl(discovery, "station_information", origin);
     const statusUrl = feedUrl(discovery, "station_status", origin);
-    if (!infoUrl || !statusUrl) {
-      state.bikes = [];
-      renderBikes();
-      return;
-    }
+    if (!infoUrl || !statusUrl) throw new Error("GBFS discovery names no stations");
     const [info, status] = await Promise.all([
       fetchJsonLimited(infoUrl, {}, 4 * 1024 * 1024),
       fetchJsonLimited(statusUrl, {}, 4 * 1024 * 1024),
     ]);
+    if (city !== state.city) return;
     state.bikes = mergeStations(info, status, spec.system);
   } catch {
+    if (city !== state.city) return;
     state.bikes = [];
   }
   renderBikes();
@@ -2414,7 +1931,8 @@ function applyHere(lon, lat, source, at, follow, accuracy) {
     renderLines();
     renderBikes();
     if (state.routeId) renderDue();
-    if (state.dest) openPlan(state.dest, true);
+    // The trip under way stays the one the rider chose.
+    if (state.dest && !state.navigating) openPlan(state.dest, true);
     if (state.navigating) {
       state.camera.zoom = Math.max(state.camera.zoom, 15);
       paintNav();
@@ -2788,7 +2306,7 @@ function renderTrips(quiet = false) {
               <span class="badge" style="background:${safeColor(leg.color)};color:${safeColor(leg.textColor, "#ffffff")}">${escapeHtml(leg.shortName)}</span>
               <div>
                 <div>${escapeHtml(leg.headsign)}</div>
-                <div class="times">${formatClock(leg.depart)}  →  ${formatClock(leg.arrive)}</div>
+                <div class="times">${leg.clocks.join("  →  ")}</div>
               </div>
             </div>`;
           })
@@ -2920,54 +2438,44 @@ function pulseFromTrip(trip) {
       route: transit && transit.shortName,
       color: transit && transit.color,
       headsign: transit && transit.headsign,
-      clocks: transit && Number.isFinite(transit.depart) ? [formatClock(transit.depart), formatClock(transit.arrive)] : [],
-      departs: transit && Number.isFinite(transit.depart) ? [transit.depart] : [],
+      clocks: transit ? transit.clocks.slice(0, 1) : [],
+      departs: transit ? [transit.departAt] : [],
     },
-    clockMinutes(),
+    new Date(),
   );
   return broadcastPulse(command);
 }
 
 function pulseFromSelectedLine() {
-  if (!state.atlas || !state.routeId) {
+  const first = state.net && state.routeId ? nextDueOnLine(boardPoint(), currentClock())[0] : null;
+  if (!first) {
     broadcastPulse(livePulseEnd());
     return;
   }
-  const now = clockMinutes();
-  const active = activeServiceIndexes(state.atlas, new Date());
-  const carriedOver = previousServiceIndexes(state.atlas, new Date());
-  const following = followingServiceIndexes(state.atlas, new Date());
-  const due = nextDueOnLine(state.atlas, state.timetable, boardPoint(), state.routeId, now, active, 12, carriedOver, following);
-  const first = due[0];
-  const route = state.atlas.routes.find((r) => r.id === state.routeId);
-  const command = livePulseFromTransit(
-    {
-      city: state.city,
-      stop: first ? first.stopName : "",
-      route: first ? first.shortName : route && route.shortName,
-      color: first ? first.color : route && route.color,
-      headsign: first ? first.headsign : "",
-      clocks: first ? first.clocks : [],
-      departs: first && Number.isFinite(first.depart) ? [first.depart] : [],
-    },
-    now,
+  const { stopName, shortName, color, headsign, clocks, departsAt } = first;
+  broadcastPulse(
+    livePulseFromTransit({ city: state.city, stop: stopName, route: shortName, color, headsign, clocks, departs: departsAt }, new Date()),
   );
-  broadcastPulse(command);
 }
 
+/** The question the trips on show answer, so that a watch reporting every second does not ask it again. */
+let plannedFor = null;
+const STILL_THERE_METERS = 40;
+
 function openPlan(destStop, quiet) {
-  if (!destStop || !state.atlas) return;
+  if (!destStop || !state.net) return;
   const from = riderPoint();
-  const now = clockMinutes();
-  const active = activeServiceIndexes(state.atlas, new Date());
-  const carriedOver = previousServiceIndexes(state.atlas, new Date());
-  const following = followingServiceIndexes(state.atlas, new Date());
-  const itineraries = planFromHere(from, destStop, now, active, carriedOver, following);
+  const clock = currentClock();
+  const asked = plannedFor;
+  if (quiet && asked && asked.clock === clock && asked.to === destStop && haversineMeters(asked.from, from) < STILL_THERE_METERS) return;
+  plannedFor = { clock, to: destStop, from };
+  const itineraries = planFromHere(from, destStop, clock);
   const destHits = document.getElementById("dest-hits");
   if (destHits && !quiet) destHits.innerHTML = "";
-  const keep = state.tripIndex;
+  // The card the rider picked stays picked, wherever a new minute ranks it.
+  const picked = quiet ? itineraries.findIndex((trip) => trip.id === currentTrip()?.id) : -1;
   state.trips = itineraries;
-  state.tripIndex = itineraries.length ? Math.min(keep, itineraries.length - 1) : 0;
+  state.tripIndex = Math.max(0, picked);
   if (!state.navigating && !quiet) {
     if (itineraries[0]) fitTrip(itineraries[0]);
     else {
@@ -2980,7 +2488,7 @@ function openPlan(destStop, quiet) {
     if (box) {
       box.hidden = false;
       box.innerHTML = `<h2>${atlasText("Vers", "To")} ${escapeHtml(destStop.name)}</h2>
-        <p class="lead">${atlasText(`Pas de trajet à ${formatClock(now)} depuis ${originDescription()}. Choisis une ligne ou un horaire ailleurs.`, `No trip at ${formatClock(now)} from ${originDescription()}. Choose a route or check another stop’s schedule.`)}</p>`;
+        <p class="lead">${atlasText(`Pas de trajet à ${dayWord()}${showTime(clock, clock.now)} depuis ${originDescription()}. Choisis une ligne ou un horaire ailleurs.`, `No trip at ${dayWord()}${showTime(clock, clock.now)} from ${originDescription()}. Choose a route or check another stop’s schedule.`)}</p>`;
     }
   }
   if (!quiet) bumpSheet();
@@ -2988,61 +2496,16 @@ function openPlan(destStop, quiet) {
 }
 
 function openStop(stop) {
-  if (!stop) return;
+  if (!stop || !state.net) return;
   state.stop = stop;
   flyTo({ lon: stop.lon, lat: stop.lat, zoom: Math.max(state.camera.zoom, 14.2) });
-  const now = clockMinutes();
-  const active = activeServiceIndexes(state.atlas, new Date());
-  const carriedOver = previousServiceIndexes(state.atlas, new Date());
-  const following = followingServiceIndexes(state.atlas, new Date());
-  const rows = scheduleAtStop(state.atlas, state.timetable, stop, now, active, carriedOver, following);
-  const detour = (stop.routes || []).map((routeId) => activeDetourForRoute(routeId)).find(Boolean);
-  const notice = detourAlertHtml(detour, stop);
-  const board = document.getElementById("board");
-  board.hidden = false;
-  const watchHref = watchUrl(stop, rows);
-  board.innerHTML = `<h2>${escapeHtml(stop.name)}</h2>
-    <p class="lead">${atlasText(`Passages à ${formatClock(now)}. Tu n'as pas besoin d'être sur le quai.`, `Departures at ${formatClock(now)}. You do not need to be at the stop.`)}</p>
-    ${notice}
-    ${
-      rows.length === 0
-        ? `<p class="lead">${atlasText("Aucun passage restant aujourd'hui.", "No more departures today.")}</p>`
-        : rows
-            .map(
-              (row) => `<div class="row">
-                <span class="badge" style="background:${safeColor(row.color)};color:${safeColor(row.textColor, "#ffffff")}">${escapeHtml(row.shortName)}</span>
-                <div>
-                  <div>${escapeHtml(row.headsign)}</div>
-                  <div class="times">${row.times.map(formatClock).join("  ")}</div>
-                </div>
-              </div>`,
-            )
-            .join("")
-    }
-    <p class="lead"><a id="watch-open" href="${watchHref}">${atlasText("Cadran Watch", "Watch face")}</a></p>`;
+  document.getElementById("board").hidden = false;
+  paintBoard(stop);
   document.getElementById("hits").innerHTML = "";
-  const footerWatch = document.getElementById("watch-link");
-  if (footerWatch) footerWatch.setAttribute("href", watchHref);
   try {
     history.replaceState(null, "", `?city=${encodeURIComponent(state.city)}&stop=${encodeURIComponent(stop.id)}`);
   } catch {
     /* ignore */
-  }
-  const live = {
-    city: state.city,
-    stopId: stop.id,
-    stop: stop.name,
-    color: rows[0]?.color || "#0071e3",
-    route: rows[0]?.shortName || "",
-    headsign: rows[0]?.headsign || "",
-    clocks: rows[0]?.times?.map(formatClock) || [],
-    departs: rows[0]?.times || [],
-    at: Date.now(),
-  };
-  try {
-    localStorage.setItem("rive.live", JSON.stringify(live));
-  } catch {
-    /* private mode */
   }
   bumpSheet();
   renderLines();
@@ -3050,17 +2513,82 @@ function openStop(stop) {
   requestDraw();
 }
 
-function watchUrl(stop, rows) {
-  const first = rows[0];
-  const q = new URLSearchParams({
-    c: state.city,
-    s: stop.name,
-    r: first?.shortName || "",
-    k: first?.color || "#0071e3",
-    t: (first?.times || []).slice(0, 4).map(formatClock).join(","),
-    m: (first?.times || []).slice(0, 4).join(","),
-  });
-  return `./watch.html?${q.toString()}`;
+function paintBoard(stop) {
+  const clock = currentClock();
+  const rows = boardAt(state.net, stop, clock, { isClosed: closedStops() });
+  const at = `${dayWord()}${showTime(clock, clock.now)}`;
+  const detour = (stop.routes || []).map((routeId) => activeDetourForRoute(routeId)).find(Boolean);
+  const none = state.at === null
+    ? atlasText("Aucun passage restant aujourd'hui.", "No more departures today.")
+    : atlasText(`Aucun passage après ${at}.`, `No departures after ${at}.`);
+  const lines = rows.map(
+    (row) => `<div class="row">
+                <span class="badge" style="background:${safeColor(row.color)};color:${safeColor(row.textColor, "#ffffff")}">${escapeHtml(row.shortName)}</span>
+                <div>
+                  <div>${escapeHtml(row.headsign)}</div>
+                  <div class="times">${row.tomorrow ? atlasText("demain ", "tomorrow ") : ""}${row.times.map((minute) => showTime(clock, minute)).join("  ")}</div>
+                </div>
+              </div>`,
+  );
+  const watch = pulseFromBoard(stop, rows[0], clock);
+  setHtml(
+    document.getElementById("board"),
+    `<h2>${escapeHtml(stop.name)}</h2>
+    <p class="lead">${atlasText(`Passages à ${at}. Tu n'as pas besoin d'être sur le quai.`, `Departures at ${at}. You do not need to be at the stop.`)}</p>
+    ${detourAlertHtml(detour, stop)}
+    ${rows.length === 0 ? `<p class="lead">${none}</p>` : lines.join("")}
+    ${sourcesHtml(new Set([stop.agencyId, ...rows.map((row) => row.agencyId)]), clock.day)}
+    <p class="lead"><a id="watch-open" href="${escapeHtml(watch)}">${atlasText("Cadran Watch", "Watch face")}</a></p>`,
+  );
+}
+
+/** The first line of the board goes to the watch face, unless a trip under way is on it. Its link comes back. */
+function pulseFromBoard(stop, first, clock) {
+  const command = livePulseFromTransit(
+    {
+      city: state.city,
+      stop: stop.name,
+      route: first?.shortName,
+      color: first?.color,
+      headsign: first?.headsign,
+      clocks: first?.times.map((minute) => showTime(clock, minute)),
+      departs: first?.times.map((minute) => clock.origin + minute * 60_000),
+    },
+    new Date(),
+  );
+  return state.navigating ? applyLivePulse(command, null).href : broadcastPulse(command).href;
+}
+
+/**
+ * Whose times these are, until when that agency has published any, and where it
+ * posts its notices. A file cannot say that a storm or a holiday notice has
+ * overtaken it, so the rider is told where that would be said.
+ */
+function sourcesHtml(agencyIds, day) {
+  const date = new Intl.DateTimeFormat(state.locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+  return (state.atlas.meta.agencies || [])
+    .filter((agency) => agencyIds.has(agency.id) && /^\d{8}$/.test(agency.end))
+    .map((agency) => {
+      const last = dayNumber(agency.end);
+      const until = date.format(last * 86_400_000);
+      const text = last < day
+        ? atlasText(`${agency.id} n'a publié aucun horaire après le ${until}.`, `${agency.id} has published no schedule after ${until}.`)
+        : atlasText(`Horaires publiés par ${agency.id}, jusqu'au ${until}.`, `Schedule published by ${agency.id}, through ${until}.`);
+      const site = /^https?:\/\//.test(agency.url || "")
+        ? ` <a href="${escapeHtml(agency.url)}" rel="noopener">${atlasText("Ses avis de service", "Its service notices")}</a>`
+        : "";
+      return `<p class="lead">${escapeHtml(text)}${site}</p>`;
+    })
+    .join("");
+}
+
+function paintSources() {
+  const box = document.getElementById("attr");
+  if (!box || !state.atlas) return;
+  box.textContent = `${state.atlas.meta.attribution} · ${atlasText(
+    "Rues et bâtiments © OpenStreetMap, demandés autour d’un point arrondi à 200 m. Météo Open-Meteo, à 2 km.",
+    "Streets and buildings © OpenStreetMap, asked for around a point rounded to 200 m. Weather Open-Meteo, to 2 km.",
+  )}`;
 }
 
 const canvas = document.getElementById("stage");
@@ -3650,7 +3178,7 @@ function draw() {
   if (showMetroStops) {
     for (const stop of liveStops()) {
       if (stop.kind === 2) continue;
-      if (!stop.temporary && state.timetable && !stopHasService(stop, state.timetable)) continue;
+      if (!stop.temporary && !stopHasService(stop)) continue;
       if (stop.kind !== 1 && !showBusStops && !stop.temporary) continue;
       const picked = state.stop && state.stop.id === stop.id;
       const metro = stop.kind === 1;
@@ -3693,7 +3221,7 @@ function draw() {
         (!mapBusy &&
           (metro || heldLabels.has(stop.id) || (!state.sheetOpen && zoom >= 13) || zoom >= 14.4));
       if (wantLabel) {
-        const label = temp ? `${stop.name} · temporaire` : stop.name;
+        const label = temp ? `${stop.name} · ${atlasText("temporaire", "temporary")}` : stop.name;
         queueLabel(stop.id, label, x + r + 3, y + 3, temp || metro ? 11 : 10, temp ? 110 : picked ? 100 : metro ? 70 : 40);
       }
     }
@@ -4192,6 +3720,7 @@ fetchJsonLimited(new URL("l10n/rive.json", import.meta.url), {}, 512 * 1024)
     applyTheme(state.theme);
     renderNearby();
     renderBikes();
+    paintSources();
     document.documentElement.lang = loc;
     paintGeoAsk();
     const destTitle = document.getElementById("dest-title");
@@ -4273,13 +3802,16 @@ if (sheetBody) {
 document.getElementById("dest").addEventListener("focus", bumpSheet);
 document.getElementById("q").addEventListener("focus", bumpSheet);
 const atInput = document.getElementById("at");
-if (atInput) atInput.addEventListener("change", () => {
-  fillClockInput();
-  if (state.routeId) renderDue();
-  if (state.dest) openPlan(state.dest);
-  else if (state.stop) openStop(state.stop);
-});
-document.getElementById("at").addEventListener("blur", () => fillClockInput());
+if (atInput) {
+  atInput.addEventListener("change", () => {
+    readClockInput();
+    if (state.routeId) renderDue();
+    if (state.dest) openPlan(state.dest);
+    else if (state.stop) openStop(state.stop);
+    paintMapHud();
+  });
+  atInput.addEventListener("blur", () => fillClockInput(true));
+}
 let searchTick = 0;
 function scheduleSearch(render) {
   clearTimeout(searchTick);
@@ -4360,35 +3892,38 @@ function switchCity(city, visit) {
   state.visitId = visit && typeof visit.id === "string" ? visit.id : "";
   paintCityButtons();
   paintGeoAsk();
-  state.stop = null;
-  document.getElementById("board").hidden = true;
-  document.getElementById("q").value = "";
-  state.query = "";
-  document.getElementById("hits").innerHTML = "";
-  state.dest = null;
-  state.trips = [];
-  state.tripIndex = 0;
-  state.navigating = false;
-  state.routeId = null;
-  broadcastPulse(livePulseEnd());
-  const trips = document.getElementById("trips");
-  if (trips) {
-    trips.hidden = true;
-    trips.innerHTML = "";
+  clearSelection();
+  try {
+    history.replaceState(null, "", `?city=${encodeURIComponent(state.visitId || city)}`);
+  } catch {
+    /* ignore */
   }
-  paintNav();
-  const due = document.getElementById("due");
-  if (due) {
-    due.hidden = true;
-    due.innerHTML = "";
-  }
-  const lines = document.getElementById("lines");
-  if (lines) lines.innerHTML = "";
   if (visit && city === state.city && state.atlas) {
     applyVisit(visit);
     return;
   }
   loadCity(city).then((loaded) => { if (loaded !== false) applyVisit(visit); }).catch(showLoadError);
+}
+
+/** A stop, a line or a destination belongs to one city, and does not follow the rider into the next. */
+function clearSelection() {
+  state.stop = null;
+  document.getElementById("board").hidden = true;
+  state.dest = null;
+  state.trips = [];
+  state.tripIndex = 0;
+  state.navigating = false;
+  state.routeId = null;
+  for (const [input, results] of [["q", "hits"], ["dest", "dest-hits"]]) {
+    document.getElementById(input).value = "";
+    document.getElementById(results).innerHTML = "";
+  }
+  state.query = "";
+  state.destQuery = "";
+  broadcastPulse(livePulseEnd());
+  paintNav();
+  for (const id of ["trips", "due"]) document.getElementById(id).hidden = true;
+  document.getElementById("lines").innerHTML = "";
 }
 
 let resizeTick = 0;
@@ -4430,3 +3965,6 @@ loadCity(bootCity)
   })
   .catch(showLoadError);
 loadCityIndex();
+setInterval(followClock, 5000);
+document.addEventListener("visibilitychange", followClock);
+window.addEventListener("pageshow", followClock);

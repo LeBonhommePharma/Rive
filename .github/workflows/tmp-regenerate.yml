@@ -23,3 +23,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/data && git commit -m "Regenerate data with real trips" && git push origin HEAD:fix/real-trips
+      - name: Live tests
+        run: node --experimental-strip-types --import ./scripts/node-ts-hooks.mjs --test src/lib/rtc-807.test.ts src/lib/trajectories.test.ts

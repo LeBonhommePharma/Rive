@@ -1,10 +1,9 @@
 /**
  * The published page's own functions, for tests.
  *
- * Riders load `public/Transit/app.js`, not the server planner, and the two carry
- * separate copies of the timetable logic. This runs the real file rather than a
- * copy of it: sliced after its imports, stopped before it touches the page, and
- * evaluated in a VM with inert browser globals.
+ * Riders load `public/Transit/app.js`, not the Next app. This runs the real file
+ * rather than a copy of it: sliced after its imports, stopped before it touches
+ * the page, and evaluated in a VM with inert browser globals.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -20,7 +19,7 @@ export async function appPage(): Promise<vm.Context> {
   const slice = src.slice(afterImports, beforeDom).replaceAll("import.meta.url", JSON.stringify("https://rive.test/Transit/app.js"));
 
   const api: Record<string, unknown> = {};
-  for (const m of ["webgpu", "celestial", "shade", "rive-kit", "buildings", "visibility", "conditions", "bikes"]) {
+  for (const m of ["webgpu", "celestial", "shade", "rive-kit", "buildings", "visibility", "schedule", "conditions", "bikes"]) {
     Object.assign(api, await import(new URL(`${m}.js`, ROOT).href));
   }
   const noop = () => {};

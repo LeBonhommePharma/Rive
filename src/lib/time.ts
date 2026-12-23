@@ -68,24 +68,16 @@ export function formatClock(minutes: number, hour12 = false): string {
   return `${h12}:${mm} ${suffix}`;
 }
 
-/** Parse a 24h field. Accepts 16:00, 1600, 16h00. Garbage → null. */
+/** 16:00, 1600, 16 h 05, 7h, 4:05 PM, 4 p.m. Nonsense is null. */
 export function parseClock24(value: unknown): number | null {
   if (value == null) return null;
-  const raw = String(value).trim();
-  const ampm = raw.match(/^(\d{1,2})(?:[:hH.\s](\d{2}))?\s*([ap]m)$/i);
-  if (ampm) {
-    let h = Number(ampm[1]);
-    const min = Number(ampm[2] || 0);
-    if (!Number.isFinite(h) || !Number.isFinite(min) || h < 1 || h > 12 || min > 59) return null;
-    if (h === 12) h = 0;
-    if (ampm[3].toLowerCase() === "pm") h += 12;
-    return h * 60 + min;
-  }
-  const m = raw.match(/^(\d{1,2})(?:[:hH.\s]?(\d{2}))?$/);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = Number(m[2] || 0);
-  if (!Number.isFinite(h) || !Number.isFinite(min) || h > 23 || min > 59) return null;
+  const [, hours, minutes = "0", half] =
+    String(value).trim().match(/^(\d{1,2})\s*(?:[:h.]?\s*(\d{2})|h)?\s*(?:([ap])\.?\s*m\.?)?$/i) ?? [];
+  if (hours === undefined) return null;
+  let h = Number(hours);
+  const min = Number(minutes);
+  if (min > 59 || h > 23 || (half && (h < 1 || h > 12))) return null;
+  if (half) h = (h % 12) + (half.toLowerCase() === "p" ? 12 : 0);
   return h * 60 + min;
 }
 
@@ -96,12 +88,4 @@ export function formatRelative(minutesFromNow: number): string {
   const m = minutesFromNow % 60;
   if (m === 0) return `${h} h`;
   return `${h} h ${m}`;
-}
-
-/** The first stored minute at or after `now`. Never wraps: tomorrow has its own calendar. */
-export function nextAfter(times: number[], now: number): number | null {
-  for (const t of times) {
-    if (t >= now) return t;
-  }
-  return null;
 }
