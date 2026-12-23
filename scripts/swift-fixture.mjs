@@ -54,6 +54,10 @@ const STOPS = {
   q3: { lat: 46.75, lon: -71.24 },
   o1: { lat: 46.85, lon: -71.1 },
   lonely: { lat: 46.9, lon: -71.3 },
+  x1: { lat: 46.7, lon: -71.35 },
+  x2: { lat: 46.7, lon: -71.32 },
+  x3: { lat: 46.68, lon: -71.32 },
+  x4: { lat: 46.7, lon: -71.29 },
 };
 
 /** Calendars of the first season. The holiday takes weekday service off and puts Sunday's on. */
@@ -93,6 +97,8 @@ const TRIPS = [
   ["Ns", 0, "Nuit de semaine", "week", "w1 25:00, hub-a 25:10, e2 25:25"],
   // Past the same corners twice.
   ...every(["09:00", "17:00", 60], (t) => ["L", 1, "Boucle", "week", `hub-a ${t(0)}, w2 ${t(6)}, n1 ${t(14)}, w2 ${t(22)}, hub-a ${t(28)}, s1 ${t(36)}`]),
+  // From the same stop to the same stop twice in one trip, by two different roads.
+  ...every(["09:00", "17:00", 60], (t) => ["8", 0, "Huit", "week", `x1 ${t(0)}, x2 ${t(6)}, x3 ${t(12)}, x1 ${t(20)}, x2 ${t(26)}, x4 ${t(32)}`]),
   // More lines at one platform than any board had room for.
   ...Array.from({ length: 45 }, (_, i) => [`${201 + i}`, 0, `Scolaire ${201 + i}`, "week", `hub-b 15:${String(i).padStart(2, "0")}, n1 16:10`]),
 ];
@@ -111,6 +117,8 @@ const TRANSFERS = [
 ];
 
 const LOOP = [[-71.2, 46.8], [-71.215, 46.801], [-71.23, 46.8], [-71.215, 46.815], [-71.2, 46.83], [-71.214, 46.814], [-71.2301, 46.8001], [-71.216, 46.7995], [-71.2, 46.8001], [-71.2, 46.785], [-71.2, 46.77]];
+const EIGHT = [[-71.35, 46.7], [-71.335, 46.71], [-71.32, 46.7], [-71.32, 46.68], [-71.35, 46.68], [-71.35, 46.7], [-71.335, 46.695], [-71.32, 46.7], [-71.29, 46.7]];
+const DRAWN = { L: LOOP, 8: EIGHT };
 
 function publication(agency, start, calendar, exceptions, trips, extra = {}) {
   const stopIds = [];
@@ -170,7 +178,7 @@ function city() {
     const stops = calls.split(", ").map((call) => call.split(" ")[0]);
     return {
       id, shortName: id.replace("o:", ""), longName: `Ligne ${id}`, type: 3, color: "#0E7490", textColor: "#FFFFFF", agencyId,
-      dirs: [{ id: dir, headsign, line: id === "L" ? encodePolyline(LOOP) : "", stops }],
+      dirs: [{ id: dir, headsign, line: encodePolyline(DRAWN[id] ?? []), stops }],
     };
   };
   const routesOf = (agencyId, trips) => [...new Set(trips.map((trip) => trip[0]))].map((id) => routeOf(id, agencyId, trips));
@@ -240,6 +248,7 @@ export function fixture() {
   const moments = [
     "2026-10-14T13:59:30Z", // Wednesday 09:59:30: the 10:00 buses are a minute away
     "2026-10-14T14:00:59Z", // 10:00:59: they have not left yet
+    "2026-10-14T14:10:00Z", // 10:10: line 8 has left its first stop, and comes by again
     "2026-10-14T18:58:00Z", // school lets out: 45 more lines
     "2026-10-15T02:40:00Z", // 22:40: most lines are done, and run tomorrow
     "2026-10-15T04:20:00Z", // 00:20: last night's service is still out
@@ -258,7 +267,7 @@ export function fixture() {
   const stops = [...atlas.stops, ...trips.stopsExtra].map((stop) => stop.id);
   const pairs = [
     ["w1", "e2"], ["w1", "n2"], ["w1", "s2"], ["w1", "n3"], ["w1", "o1"], ["w2", "e1"], ["hub", "n1"], ["hub-a", "s1"],
-    ["e2", "w1"], ["n1", "s1"], ["w1", "quai"], ["lonely", "w1"], ["hub", "r2"], ["q1", "q2"], ["q1", "q3"], ["q2", "q3"],
+    ["e2", "w1"], ["n1", "s1"], ["w1", "quai"], ["lonely", "w1"], ["hub", "r2"], ["q1", "q2"], ["q1", "q3"], ["q2", "q3"], ["x1", "x2"],
   ];
   const found = answers(
     { atlas, trips },

@@ -10,6 +10,8 @@ public struct TransitRide: Hashable, Sendable {
   public let departure: Date
   public let arrival: Date
   public let stopIDs: [String]
+  /// Where the ride boards on the drawn course of its direction, unless it leaves that course.
+  let onCourse: Int?
 }
 
 /// On foot to a stop, from one, or between two. Between two rides it is the change itself: `from`
@@ -101,6 +103,15 @@ extension TransitSchedule {
     return reach
   }
 
+  /// A course can pass two stops twice, and only the whole trip tells which time this is.
+  private func placeOnCourse(of ride: JourneySearch.Ride) -> Int? {
+    let pattern = patterns[ride.pattern]
+    guard let drawn = routesByID[pattern.routeID]?.dirs.first(where: { $0.id == pattern.direction }) else { return nil }
+    let calls = pattern.stops.map { places[$0].id }
+    if let whole = Self.position(on: drawn.stops, of: calls) { return whole + ride.board }
+    return Self.position(on: drawn.stops, of: Array(calls[ride.board...ride.alight]))
+  }
+
   private func describe(_ found: JourneySearch.Found, from origin: TransitStop, to destination: TransitStop) -> TransitJourney {
     var legs: [TransitLeg] = []
     func walk(_ meters: Double, _ minutes: Int, _ from: TransitStop, _ to: TransitStop) {
@@ -113,7 +124,7 @@ extension TransitSchedule {
       return TransitRide(route: route, headsign: pattern.headsign.isEmpty ? route.longName : pattern.headsign,
         direction: pattern.direction, from: course[0], to: course[course.count - 1],
         departure: date(ride.start + pattern.runs[ride.run].leave[ride.board]), arrival: date(ride.arrive),
-        stopIDs: course.map(\.id))
+        stopIDs: course.map(\.id), onCourse: placeOnCourse(of: ride))
     }
     let access = minutesOnFoot(found.access)
     if access > 0 { walk(found.access, access, origin, rides[0].from) }

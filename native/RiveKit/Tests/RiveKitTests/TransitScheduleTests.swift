@@ -128,6 +128,15 @@ final class TransitScheduleTests: XCTestCase {
     XCTAssertEqual(path.last, TransitPoint(lat: 46.77, lon: -71.2), "the drawing, which reaches the stop")
   }
 
+  func testARideIsDrawnByTheRoadTheBusTakesThatTime() throws {
+    func top(_ moment: String) throws -> Double {
+      let journey = try XCTUnwrap(schedule.journeys(from: stop("x1"), to: stop("x2"), after: date(moment)).first)
+      return try XCTUnwrap(schedule.path(of: journey.rides[0]).map(\.lat).max())
+    }
+    XCTAssertEqual(try top("2026-10-14T13:59:00Z"), 46.71, "out by the north")
+    XCTAssertEqual(try top("2026-10-14T14:10:00Z"), 46.7, "and again by the south")
+  }
+
   func testNoJourneyFromAStationToItself() {
     XCTAssertTrue(schedule.journeys(from: stop("hub"), to: stop("hub-b"), after: date("2026-10-14T14:00:00Z")).isEmpty)
   }

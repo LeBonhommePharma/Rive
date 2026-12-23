@@ -15,7 +15,7 @@ extension TransitSchedule {
   public func path(of ride: TransitRide) -> [TransitPoint] {
     let straight = points(of: ride.stopIDs)
     guard straight.count > 1, let drawn = ride.route.dirs.first(where: { $0.id == ride.direction }),
-      let board = Self.position(on: drawn.stops, of: ride.stopIDs) else { return straight }
+      let board = ride.onCourse else { return straight }
     let course = points(of: drawn.stops)
     let line = Self.points(drawn.line)
     guard course.count == drawn.stops.count, line.count > 1 else { return straight }
@@ -58,7 +58,7 @@ extension TransitSchedule {
   }
 
   /// Where on the course a ride boards, if it calls at the course's stops one after the other.
-  private static func position(on course: [String], of ride: [String]) -> Int? {
+  static func position(on course: [String], of ride: [String]) -> Int? {
     course.indices.first { course[$0...].starts(with: ride) }
   }
 
