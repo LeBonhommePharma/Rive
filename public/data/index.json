@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-23T21:23:46.845Z",
+  "builtAt": "2026-12-23T21:48:31.633Z",
   "cities": [
     {
       "city": "quebec",
@@ -52,7 +52,7 @@
           "end": "20270307"
         }
       ],
-      "build": "77e732a56ac68255"
+      "build": "0b018906ad9b0e3b"
     },
     {
       "city": "montreal",
@@ -114,7 +114,7 @@
           "end": "20270404"
         }
       ],
-      "build": "7915382133d5ac42"
+      "build": "3e8808bfe23890e2"
     },
     {
       "city": "sherbrooke",
@@ -156,7 +156,7 @@
           "end": "20270328"
         }
       ],
-      "build": "f07bc95e2e350c10"
+      "build": "9d023cd43b19956f"
     },
     {
       "city": "trois-rivieres",
@@ -198,7 +198,7 @@
           "end": "20270306"
         }
       ],
-      "build": "59ada6b158e4b571"
+      "build": "4c1392fe1b6faeb0"
     }
   ]
 }
