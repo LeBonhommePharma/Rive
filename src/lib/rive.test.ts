@@ -1761,7 +1761,7 @@ describe("live pulse start and stop", () => {
       "D'Youville",
     );
     assert.equal(boardingStopName({ legs: [{ kind: "walk", from: { name: "x" } }] }), "");
-    assert.equal(formatMeters(59.34), "59.3 m");
+    assert.equal(formatMeters(59.34), "59 m");
     assert.equal(formatMeters(Number.NaN), "");
     const src = readFileSync(join(process.cwd(), "public", "Transit", "app.js"), "utf8");
     assert.match(src, /function startTrip/);

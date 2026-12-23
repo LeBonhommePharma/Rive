@@ -84,10 +84,11 @@ export function roadMinutes(meters: number): number {
   return Math.max(1, Math.round(meters / 580));
 }
 
-/** Display meters to the tenth. Non-finite → empty. */
+/** Whole metres, then kilometres to the tenth from 950 m, as `formatMeters` in public/Transit/app.js. Non-finite → empty. */
 export function formatMeters(meters: number): string {
   if (!Number.isFinite(meters)) return "";
-  return `${(Math.round(meters * 10) / 10).toFixed(1)} m`;
+  if (meters < 950) return `${Math.round(meters)} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
 }
 
 export function decodePolyline(encoded: string, precision = 5): [number, number][] {
