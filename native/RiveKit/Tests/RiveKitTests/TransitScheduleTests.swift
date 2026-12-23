@@ -15,6 +15,11 @@ final class TransitScheduleTests: XCTestCase {
     schedule.board(at: stop(id), after: date(moment)).first { $0.route.id == route && (headsign == nil || $0.headsign == headsign) }
   }
 
+  func testABusToTheGarageIsNotALine() {
+    XCTAssertTrue(stop("w1").routes.contains("HLP"), "the agency lists it")
+    XCTAssertEqual(schedule.lineNames(at: stop("w1")), ["1", "1x", "N", "Ns"])
+  }
+
   func testEveryLineIsOnTheBoardHoweverManyThereAre() {
     let lines = schedule.board(at: stop("hub"), after: date("2026-10-14T18:58:00Z")).filter { $0.headsign.hasPrefix("Scolaire") }
     XCTAssertEqual(lines.count, 45)

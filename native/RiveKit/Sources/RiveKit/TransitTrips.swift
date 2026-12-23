@@ -57,6 +57,11 @@ struct TransitPattern: Decodable, Sendable {
   /// The last stop has a time too, but nothing leaves from there.
   func canBoard(at position: Int) -> Bool { position < stops.count - 1 && !noBoarding.contains(position) }
   func canAlight(at position: Int) -> Bool { !noAlighting.contains(position) }
+  /// Whether a rider can get on somewhere and off further on. Not on a bus on its way to the garage.
+  var takesRiders: Bool {
+    guard let on = stops.indices.first(where: canBoard) else { return false }
+    return stops.indices.contains { $0 > on && canAlight(at: $0) }
+  }
 }
 
 /// Minutes after setting out at which a trip arrives at each stop, and leaves it.

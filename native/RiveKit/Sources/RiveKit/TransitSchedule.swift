@@ -37,6 +37,8 @@ public struct TransitSchedule: Sendable {
   /// How many days back a trip can still be on the road.
   private let spill: Int
   private let searchTerms: [String: String]
+  /// The routes that a rider can take.
+  private let taken: Set<String>
 
   /// Refuses an atlas and trips that were not published together, or that name what neither holds.
   public init(atlas: TransitAtlas, trips: TransitTrips) throws {
@@ -63,6 +65,7 @@ public struct TransitSchedule: Sendable {
     timeZone = zone
     agencies = trips.agencies
     patterns = trips.patterns
+    taken = Set(trips.patterns.filter(\.takesRiders).map(\.routeID))
     firstDay = first
     serviceDays = trips.services.map { Array($0[1].utf8) }
     let lastStart = trips.patterns.flatMap(\.groups).compactMap(\.starts.last).max() ?? 0
@@ -98,6 +101,13 @@ public struct TransitSchedule: Sendable {
       return a.name.localizedStandardCompare(b.name) == .orderedAscending
     }
     return Array(sorted.prefix(limit))
+  }
+
+  /// The lines a rider can take at a stop, each once. An agency can publish one line as several routes,
+  /// and its buses on their way to and from the garage as lines too, where nobody may get on.
+  public func lineNames(at stop: TransitStop) -> [String] {
+    var seen = Set<String>()
+    return stop.routes.filter(taken.contains).compactMap { routesByID[$0]?.shortName }.filter { seen.insert($0).inserted }
   }
 
   /// Whether any trip calls at a stop.

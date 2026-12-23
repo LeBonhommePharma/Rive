@@ -30,12 +30,6 @@ struct StopRow: View {
   let stop: TransitStop
   let schedule: TransitSchedule
 
-  /// Each line once: an agency can publish one line as several routes.
-  private var lines: [String] {
-    var seen = Set<String>()
-    return stop.routes.compactMap { schedule.routesByID[$0]?.shortName }.filter { seen.insert($0).inserted }
-  }
-
   var body: some View {
     HStack(spacing: 12) {
       Image(systemName: stop.kind == 1 ? "tram.fill" : "bus.fill")
@@ -43,7 +37,7 @@ struct StopRow: View {
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 5) {
         Text(stop.name).font(.body.weight(.medium))
-        Text(lines.joined(separator: " · "))
+        Text(schedule.lineNames(at: stop).joined(separator: " · "))
           .font(.caption).foregroundStyle(.secondary).lineLimit(2)
       }
       Spacer(minLength: 4)

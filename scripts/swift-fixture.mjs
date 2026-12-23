@@ -99,6 +99,8 @@ const TRIPS = [
   ...every(["09:00", "17:00", 60], (t) => ["L", 1, "Boucle", "week", `hub-a ${t(0)}, w2 ${t(6)}, n1 ${t(14)}, w2 ${t(22)}, hub-a ${t(28)}, s1 ${t(36)}`]),
   // From the same stop to the same stop twice in one trip, by two different roads.
   ...every(["09:00", "17:00", 60], (t) => ["8", 0, "Huit", "week", `x1 ${t(0)}, x2 ${t(6)}, x3 ${t(12)}, x1 ${t(20)}, x2 ${t(26)}, x4 ${t(32)}`]),
+  // A bus out of the garage, listed as a line. Nobody may get on.
+  ["HLP", 0, "", "week", "w1 05:30 x, w2 05:36 x"],
   // More lines at one platform than any board had room for.
   ...Array.from({ length: 45 }, (_, i) => [`${201 + i}`, 0, `Scolaire ${201 + i}`, "week", `hub-b 15:${String(i).padStart(2, "0")}, n1 16:10`]),
 ];
