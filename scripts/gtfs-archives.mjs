@@ -40,17 +40,18 @@ export function listArchives(dir) {
 /**
  * The key family to save under, or "" to save nothing.
  *
- *   expected    archive names of every registered feed
+ *   expected    archive names of every registered publication
  *   restored    listArchives() right after the restore, null when it was not taken
  *   present     listArchives() now
  *   matchedKey  the entry the restore used, "" when it found none
  */
 export function saveFamily({ expected, restored, present, matchedKey = "" }) {
   const names = Object.keys(present);
-  const before = Object.keys(restored ?? {});
+  // An archive whose address is no longer registered is nobody's last good copy.
+  const before = Object.keys(restored ?? {}).filter((name) => expected.includes(name));
   if (names.length === 0) return "";
   if (before.some((name) => !(name in present))) return "";
-  if (names.length === before.length && names.every((name) => present[name] === restored[name])) return "";
+  if (restored && expected.every((name) => present[name] === restored[name])) return "";
   if (expected.length > 0 && expected.every((name) => name in present)) return ARCHIVES_PREFIX;
   if (!restored) return "";
   return before.length > 0 && matchedKey.startsWith(ARCHIVES_PREFIX) ? ARCHIVES_PREFIX : PARTIAL_PREFIX;
@@ -74,7 +75,9 @@ function main([command, snapshotPath]) {
   if (command === "key" && snapshotPath) {
     const catalog = loadCatalogFromFile(join(root, "src", "lib", "registry.json"));
     const family = saveFamily({
-      expected: regionsFromCatalog(catalog).flatMap((region) => region.feeds.map((feed) => feed.zip)),
+      expected: regionsFromCatalog(catalog).flatMap((region) =>
+        region.feeds.flatMap((feed) => feed.publications.map((publication) => publication.zip)),
+      ),
       restored: readSnapshot(snapshotPath),
       present,
       matchedKey: process.env.MATCHED_KEY || "",

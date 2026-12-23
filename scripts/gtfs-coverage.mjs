@@ -91,24 +91,63 @@ function utcDay(stamp) {
   return Date.UTC(Number(stamp.slice(0, 4)), Number(stamp.slice(4, 6)) - 1, Number(stamp.slice(6, 8)));
 }
 
+function nextDay(stamp) {
+  return new Date(utcDay(stamp) + DAY_MS).toISOString().slice(0, 10).replaceAll("-", "");
+}
+
 /**
- * Feeds that run out within `withinDays` with nothing registered to follow them.
+ * Of an agency's publications, the one that speaks for `today`: the latest to
+ * have started, or the first one to come when none has.
+ * @template {{start: string, end: string}} P
+ * @param {P[]} publications
+ * @returns {P | undefined}
+ */
+export function publicationInForce(publications, todayYyyymmdd) {
+  const today = yyyymmddStamp(todayYyyymmdd) || montrealYyyymmdd();
+  const byStart = [...publications].sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+  return byStart.findLast((publication) => publication.start <= today) ?? byStart[0];
+}
+
+/**
+ * How far an agency's publications carry a rider from today without a missing
+ * day between two of them, and the day service resumes if there is one.
+ * @param {Array<{start: string, end: string}>} publications
+ */
+export function coveredThrough(publications, todayYyyymmdd) {
+  let end = publicationInForce(publications, todayYyyymmdd)?.end ?? "";
+  for (let more = Boolean(end); more; ) {
+    const joined = publications.find((p) => p.end > end && p.start <= nextDay(end));
+    more = Boolean(joined);
+    if (joined) end = joined.end;
+  }
+  const resumes = publications.map((p) => p.start).filter((start) => end && start > end).sort()[0];
+  return { end, ...(resumes ? { resumes } : {}) };
+}
+
+/**
+ * Feeds that run out within `withinDays` with nothing to follow them.
  *
  * `assertCoverageIncludesToday` judges a whole city by its latest date, so a
  * second agency that has run out hides behind the first: on 2026-12-23 RTL's
  * file ended 20270103 inside a Montréal atlas that ran to 20270321, and nothing
  * would have said a word when Longueuil went blank. This looks at each feed.
  *
- * @param {Array<{city?: string, feed?: string, coverageEnd?: string, successorFrom?: string}>} feeds
+ * `coverageEnd` comes from `coveredThrough`, so a registered next file counts
+ * for exactly the days it covers: one that starts a week late is still a week
+ * without buses.
+ *
+ * @param {Array<{city?: string, feed?: string, coverageEnd?: string, resumes?: string}>} feeds
  */
 export function endingFeeds(feeds, todayYyyymmdd, withinDays = 14) {
   const today = yyyymmddStamp(todayYyyymmdd) || montrealYyyymmdd();
   const out = [];
   for (const row of Array.isArray(feeds) ? feeds : []) {
     const end = yyyymmddStamp(row?.coverageEnd);
-    if (!end || yyyymmddStamp(row.successorFrom)) continue;
+    if (!end) continue;
     const daysLeft = Math.round((utcDay(end) - utcDay(today)) / DAY_MS);
-    if (daysLeft <= withinDays) out.push({ city: row.city, feed: row.feed, coverageEnd: end, daysLeft });
+    if (daysLeft > withinDays) continue;
+    const resumes = yyyymmddStamp(row.resumes);
+    out.push({ city: row.city, feed: row.feed, coverageEnd: end, daysLeft, ...(resumes ? { resumes } : {}) });
   }
   return out;
 }

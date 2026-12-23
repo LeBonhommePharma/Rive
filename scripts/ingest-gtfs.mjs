@@ -7,19 +7,21 @@
  * Secondary feeds prefix every GTFS id so route 11 (RTC) and route 11
  * (STLévis) never collide. Primary feed ids stay unprefixed.
  */
+import { createHash } from "node:crypto";
 import {
-  createReadStream,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createInterface } from "node:readline";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -29,8 +31,26 @@ import {
   regionsFromCatalog,
   selectRegions,
 } from "./gtfs-catalog.mjs";
-import { assertCoverageIncludesToday, endingFeeds, feedCoverageEnd } from "./gtfs-coverage.mjs";
+import {
+  assertCoverageIncludesToday,
+  coveredThrough,
+  endingFeeds,
+  feedCoverageEnd,
+  montrealYyyymmdd,
+  publicationInForce,
+} from "./gtfs-coverage.mjs";
+import { MAX_CSV_BYTES, readCsvStream, readCsvSync } from "./gtfs-csv.mjs";
 import { collapseLoneBusStations } from "./gtfs-stations.mjs";
+import {
+  StopTimes,
+  buildPatterns,
+  carriedOver,
+  fillBlankTimes,
+  packTrips,
+  serviceDates,
+  stampOf,
+  utcDay as dayOf,
+} from "./gtfs-trips.mjs";
 import {
   EXIT_FAILED,
   StalePublicationError,
@@ -54,11 +74,6 @@ const OUT = join(ROOT, "public", "data");
 const MAX_ZIP_BYTES = 128 * 1024 * 1024;
 const MAX_UNZIPPED_BYTES = 1_024 * 1024 * 1024;
 const MAX_EXTRACTED_FILES = 2_000;
-const MAX_SYNC_CSV_BYTES = 128 * 1024 * 1024;
-const MAX_CSV_BYTES = 512 * 1024 * 1024;
-const MAX_CSV_LINE_BYTES = 2 * 1024 * 1024;
-const MAX_STREAM_ROWS = 10_000_000;
-const MAX_SYNC_ROWS = 1_000_000;
 export const MAX_SHAPE_POINTS_PER_LINE = 10_000;
 const REGISTRY_PATH = join(ROOT, "src", "lib", "registry.json");
 
@@ -66,80 +81,6 @@ function prefixed(prefix, id) {
   if (!id) return id;
   if (!prefix) return id;
   return `${prefix}${id}`;
-}
-
-function parseCsvLine(line) {
-  if (line.length > MAX_CSV_LINE_BYTES) throw new Error("GTFS row too large");
-  const out = [];
-  let cur = "";
-  let quoted = false;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (quoted) {
-      if (c === '"') {
-        if (line[i + 1] === '"') {
-          cur += '"';
-          i += 1;
-        } else {
-          quoted = false;
-        }
-      } else {
-        cur += c;
-      }
-    } else if (c === '"') {
-      quoted = true;
-    } else if (c === ",") {
-      out.push(cur);
-      if (out.length > 256) throw new Error("GTFS row has too many fields");
-      cur = "";
-    } else {
-      cur += c;
-    }
-  }
-  out.push(cur);
-  if (out.length > 256) throw new Error("GTFS row has too many fields");
-  return out;
-}
-
-function readCsvSync(path) {
-  if (!existsSync(path)) return { headers: [], rows: [] };
-  if (statSync(path).size > MAX_SYNC_CSV_BYTES) throw new Error(`GTFS file too large for bounded sync read: ${path}`);
-  const text = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
-  const lines = text.split(/\r?\n/).filter((l) => l.length > 0);
-  if (lines.length > MAX_SYNC_ROWS) throw new Error(`GTFS row count too large for sync read: ${path}`);
-  if (lines.length === 0) return { headers: [], rows: [] };
-  const headers = parseCsvLine(lines[0]).map((h) => h.trim());
-  const rows = [];
-  for (let i = 1; i < lines.length; i++) {
-    const cols = parseCsvLine(lines[i]);
-    const row = {};
-    for (let j = 0; j < headers.length; j++) row[headers[j]] = (cols[j] ?? "").trim();
-    rows.push(row);
-  }
-  return { headers, rows };
-}
-
-async function readCsvStream(path, onRow) {
-  if (!existsSync(path)) return;
-  if (statSync(path).size > MAX_CSV_BYTES) throw new Error(`GTFS file too large: ${path}`);
-  const stream = createReadStream(path, { encoding: "utf8" });
-  const rl = createInterface({ input: stream, crlfDelay: Infinity });
-  let headers = null;
-  let rows = 0;
-  for await (const raw of rl) {
-    if (!raw) continue;
-    if (raw.length > MAX_CSV_LINE_BYTES) throw new Error(`GTFS row too large: ${path}`);
-    if (!headers) {
-      headers = parseCsvLine(raw.replace(/^\uFEFF/, "")).map((h) => h.trim());
-      continue;
-    }
-    const cols = parseCsvLine(raw);
-    const row = {};
-    for (let j = 0; j < headers.length; j++) row[headers[j]] = (cols[j] ?? "").trim();
-    rows += 1;
-    if (rows > MAX_STREAM_ROWS) throw new Error(`GTFS row count too large: ${path}`);
-    onRow(row);
-  }
 }
 
 function toMinutes(t) {
@@ -238,37 +179,58 @@ export function gtfsMinutes(t) {
   return h * 60 + m + (s >= 30 ? 1 : 0);
 }
 
-function feedUrl(feed) {
+/** The same clock time in seconds. */
+function gtfsSeconds(t) {
+  const parts = (t || "").split(":").map(Number);
+  return parts.length === 3 && parts.every(Number.isFinite) ? parts[0] * 3600 + parts[1] * 60 + parts[2] : null;
+}
+
+function addressOf(feed, url) {
   // Fault injection for drills and tests: GTFS_FEED_URL_OVERRIDES="stm=https://…"
   // points a feed somewhere else without editing the registry. Logged loudly.
   const raw = process.env.GTFS_FEED_URL_OVERRIDES || "";
   for (const pair of raw.split(",")) {
     const eq = pair.indexOf("=");
     if (eq > 0 && pair.slice(0, eq).trim() === feed.slug) {
-      const url = pair.slice(eq + 1).trim();
-      console.log(`  !! ${feed.slug}: URL overridden by GTFS_FEED_URL_OVERRIDES -> ${url}`);
-      return url;
+      const other = pair.slice(eq + 1).trim();
+      console.log(`  !! ${feed.slug}: URL overridden by GTFS_FEED_URL_OVERRIDES -> ${other}`);
+      return other;
     }
   }
-  return feed.url;
+  return url;
 }
 
 function fetchedRecordPath(zipPath) {
   return `${zipPath}.fetched.json`;
 }
 
-/** When the archive at zipPath was last fetched successfully. */
-function readFetchedAt(zipPath) {
+function readFetchedRecord(zipPath) {
   try {
     const record = JSON.parse(readFileSync(fetchedRecordPath(zipPath), "utf8"));
-    if (typeof record?.fetchedAt === "string" && Number.isFinite(Date.parse(record.fetchedAt))) {
-      return record.fetchedAt;
-    }
+    return record && typeof record === "object" ? record : {};
   } catch {
-    // no record: an archive from before records existed
+    return {}; // no record: an archive from before records existed
   }
+}
+
+/** When the archive at zipPath was last fetched successfully. */
+function readFetchedAt(zipPath) {
+  const { fetchedAt } = readFetchedRecord(zipPath);
+  if (typeof fetchedAt === "string" && Number.isFinite(Date.parse(fetchedAt))) return fetchedAt;
   // Conservative: an archive's mtime is never later than its fetch.
   return statSync(zipPath).mtime.toISOString();
+}
+
+/** An archive kept under another name is still this publication's if it came from the same address. */
+function adoptKeptArchive(publication, zipPath) {
+  if (existsSync(zipPath)) return;
+  for (const name of readdirSync(CACHE)) {
+    const kept = join(CACHE, name);
+    if (!name.endsWith(".zip") || readFetchedRecord(kept).url !== publication.url) continue;
+    renameSync(fetchedRecordPath(kept), fetchedRecordPath(zipPath));
+    renameSync(kept, zipPath);
+    return;
+  }
 }
 
 /** Validate an archive and extract it to dir, replacing dir only on success. */
@@ -279,9 +241,15 @@ function extractArchive(zipPath, dir, slug) {
   rmSync(tempDir, { recursive: true, force: true });
   mkdirSync(tempDir, { recursive: true });
   try {
-    execFileSync("unzip", ["-q", zipPath, "-d", tempDir], { stdio: "inherit" });
+    // The sizes in a zip's listing are only what it says of itself. The shell's
+    // own file limit (in blocks of 512 bytes) holds whatever comes out to it.
+    execFileSync(
+      "sh",
+      ["-c", 'ulimit -f "$1" && exec unzip -q -n "$2" -d "$3"', "sh", String(MAX_CSV_BYTES / 512), zipPath, tempDir],
+      { stdio: ["ignore", "inherit", "inherit"] },
+    );
     assertSafeExtractedDir(tempDir);
-    if (!existsSync(join(tempDir, "routes.txt"))) throw new Error(`GTFS archive missing routes.txt: ${slug}`);
+    assertHasRows(tempDir, slug);
     rmSync(dir, { recursive: true, force: true });
     renameSync(tempDir, dir);
   } catch (error) {
@@ -290,12 +258,44 @@ function extractArchive(zipPath, dir, slug) {
   }
 }
 
+/**
+ * Refuse a feed that parses and says nothing. An agency's export that broke
+ * halfway leaves a stop_times.txt with one line of headers in it, and a city
+ * built from that is a map without a single bus.
+ */
+function assertHasRows(dir, slug) {
+  const rows = (name) => {
+    const path = join(dir, name);
+    if (!existsSync(path)) return false;
+    const fd = openSync(path, "r");
+    try {
+      const head = Buffer.alloc(64 * 1024);
+      const text = head.toString("utf8", 0, readSync(fd, head, 0, head.length, 0));
+      return text.split(/\r?\n/).filter((line) => line.trim() !== "").length > 1;
+    } finally {
+      closeSync(fd);
+    }
+  };
+  for (const name of ["routes.txt", "trips.txt", "stops.txt", "stop_times.txt"]) {
+    if (!rows(name)) throw new Error(`GTFS archive has no rows in ${name}: ${slug}`);
+  }
+  if (!rows("calendar.txt") && !rows("calendar_dates.txt")) {
+    throw new Error(`GTFS archive has no rows in calendar.txt or calendar_dates.txt: ${slug}`);
+  }
+}
+
 /** feed_info.feed_start_date for an extracted archive, or "" when absent. */
 function readFeedStartDate(dir) {
-  const infoPath = join(dir, "feed_info.txt");
-  if (!existsSync(infoPath)) return "";
-  const start = readCsvSync(infoPath).rows[0]?.feed_start_date || "";
+  const start = readCsvSync(join(dir, "feed_info.txt")).rows[0]?.feed_start_date || "";
   return /^\d{8}$/.test(start) ? start : "";
+}
+
+/** First and last date an extracted archive's calendars name, as the atlas dates it. */
+function readPublicationDates(dir) {
+  const calendar = readCsvSync(join(dir, "calendar.txt")).rows;
+  const dates = readCsvSync(join(dir, "calendar_dates.txt")).rows.map((row) => row.date);
+  const starts = [...calendar.map((row) => row.start_date), ...dates].filter((stamp) => /^\d{8}$/.test(stamp)).sort();
+  return { start: readFeedStartDate(dir) || starts[0] || "" };
 }
 
 /**
@@ -320,85 +320,113 @@ function replaceExtractedFeed(staging, dir) {
  * it has been validated and the publication is not a downgrade. A failed,
  * corrupt, or older download never replaces the zip the fallback depends on.
  *
- * RTC's Akamai CDN can serve an older zip than the one already committed.
- * Cache-bust headers and a query token are sent. The zip is extracted to a
- * staging directory and dated before anything committed is touched:
+ * RTC's Akamai CDN serves more than one publication at once: an edge can hold a
+ * zip older than the one already committed, or yesterday's while its neighbour
+ * has today's. Cache-bust headers and a query token are sent, the zip is dated
+ * in a staging directory before anything committed is touched, and the newest
+ * of the attempts wins:
  *
- *   live < committed     — retry, then StalePublicationError (not a failure)
- *   live >= committed    — adopt
+ *   live > committed     — adopt
+ *   live = committed     — ask again: another edge may hold a newer one
+ *   live < committed     — retry, then StalePublicationError (not a failure),
+ *                          unless the server says this copy was put up later:
+ *                          an agency may withdraw a publication
  *   live date unreadable — retry, then a real error (do not adopt, do not
  *                          pretend it was a stale edge)
  *   no committed date    — adopt after validation
  */
-function fetchFresh(feed, zipPath, dir, committedStart = "") {
-  const url = feedUrl(feed);
+function fetchFresh(feed, publication, zipPath, dir, committed = {}) {
+  const committedStart = committed.start || "";
+  const url = addressOf(feed, publication.url);
   const bust = rtcAkamaiUrl(url);
   const attempts = bust ? 3 : 1;
+  const held = { part: `${zipPath}.held`, staging: `${dir}.held-${process.pid}`, start: "", headers: null };
   let lastError;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    const part = `${zipPath}.part`;
-    const headerPath = `${part}.headers`;
-    const staging = join(CACHE, `${feed.slug}.incoming-${process.pid}-${attempt}`);
-    rmSync(part, { force: true });
-    rmSync(headerPath, { force: true });
-    rmSync(staging, { recursive: true, force: true });
-    try {
-      const token = `${Date.now().toString(36)}${attempt}`;
-      console.log(`Downloading ${feed.slug}…${bust ? ` (cache-bust ${attempt}/${attempts})` : ""}`);
-      execFileSync(
-        "curl",
-        curlArgs(url, part, MAX_ZIP_BYTES, bust ? { cacheBust: true, bustToken: token, headerPath } : {}),
-        { stdio: "inherit" },
-      );
-      let headers = { etag: "", lastModified: "", xCache: "" };
-      if (existsSync(headerPath)) headers = parseResponseHeaders(readFileSync(headerPath, "utf8"));
-      try {
-        extractArchive(part, staging, feed.slug);
-      } catch (error) {
-        throw new Error(`downloaded archive rejected: ${refreshFailureMessage(error, ROOT)}`);
-      }
-      const start = readFeedStartDate(staging);
-      console.log(
-        `  ${feed.slug}: feed_start_date=${start || "unknown"} etag=${headers.etag || "-"} last-modified=${headers.lastModified || "-"} x-cache=${headers.xCache || "-"}`,
-      );
-      // Date the staging extract before promoting it over the last good zip.
-      const disposition = bust ? rtcDownloadDisposition(start, committedStart) : { action: "adopt" };
-      if (disposition.action === "skip-stale-edge") {
-        lastError = new StalePublicationError(disposition.liveDate, disposition.committedDate);
-        console.log(`  !! ${feed.slug}: ${lastError.message}${attempt < attempts ? "; retrying" : ""}`);
-        continue;
-      }
-      if (disposition.action === "fail") throw new Error(disposition.message);
-      replaceExtractedFeed(staging, dir);
-      renameSync(part, zipPath);
-      const fetchedAt = new Date().toISOString();
-      writeFileSync(
-        fetchedRecordPath(zipPath),
-        `${JSON.stringify({ url: feed.url, fetchedAt, feedStart: start, etag: headers.etag, lastModified: headers.lastModified })}\n`,
-      );
-      return fetchedAt;
-    } catch (error) {
-      lastError = error;
-      const retry = bust && attempt < attempts && !(error instanceof StalePublicationError);
-      console.log(`  !! ${feed.slug}: ${refreshFailureMessage(error, ROOT)}${retry ? "; retrying" : ""}`);
-      if (!retry) throw error;
-    } finally {
+  try {
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      const part = `${zipPath}.part`;
+      const headerPath = `${part}.headers`;
+      const staging = `${dir}.incoming-${process.pid}-${attempt}`;
       rmSync(part, { force: true });
       rmSync(headerPath, { force: true });
       rmSync(staging, { recursive: true, force: true });
+      try {
+        const token = `${Date.now().toString(36)}${attempt}`;
+        console.log(`Downloading ${feed.slug}…${bust ? ` (cache-bust ${attempt}/${attempts})` : ""}`);
+        execFileSync(
+          "curl",
+          curlArgs(url, part, MAX_ZIP_BYTES, bust ? { cacheBust: true, bustToken: token, headerPath } : {}),
+          { stdio: "inherit" },
+        );
+        let headers = { etag: "", lastModified: "", xCache: "" };
+        if (existsSync(headerPath)) headers = parseResponseHeaders(readFileSync(headerPath, "utf8"));
+        try {
+          extractArchive(part, staging, feed.slug);
+        } catch (error) {
+          throw new Error(`downloaded archive rejected: ${refreshFailureMessage(error, ROOT)}`);
+        }
+        const start = readFeedStartDate(staging);
+        console.log(
+          `  ${feed.slug}: feed_start_date=${start || "unknown"} etag=${headers.etag || "-"} last-modified=${headers.lastModified || "-"} x-cache=${headers.xCache || "-"}`,
+        );
+        // Date the staging extract before promoting it over the last good zip.
+        const disposition = bust ? rtcDownloadDisposition(start, committedStart) : { action: "adopt" };
+        if (disposition.action === "skip-stale-edge" && !publishedLater(headers.lastModified, committed.modified)) {
+          lastError = new StalePublicationError(disposition.liveDate, disposition.committedDate);
+          console.log(`  !! ${feed.slug}: ${lastError.message}${attempt < attempts ? "; retrying" : ""}`);
+          continue;
+        }
+        if (disposition.action === "fail") throw new Error(disposition.message);
+        if (bust && start && start === committedStart && attempt < attempts) {
+          if (!held.headers) {
+            renameSync(part, held.part);
+            renameSync(staging, held.staging);
+            Object.assign(held, { start, headers });
+          }
+          console.log(`  ${feed.slug}: same publication as the committed atlas; asking another edge`);
+          continue;
+        }
+        return promote(part, staging, start, headers);
+      } catch (error) {
+        lastError = error;
+        const retry = bust && attempt < attempts && !(error instanceof StalePublicationError);
+        console.log(`  !! ${feed.slug}: ${refreshFailureMessage(error, ROOT)}${retry ? "; retrying" : ""}`);
+        if (!retry && !held.headers) throw error;
+      } finally {
+        rmSync(part, { force: true });
+        rmSync(headerPath, { force: true });
+        rmSync(staging, { recursive: true, force: true });
+      }
     }
+    if (held.headers) return promote(held.part, held.staging, held.start, held.headers);
+    throw lastError ?? new Error(`download failed: ${feed.slug}`);
+  } finally {
+    rmSync(held.part, { force: true });
+    rmSync(held.staging, { recursive: true, force: true });
   }
-  throw lastError ?? new Error(`download failed: ${feed.slug}`);
+
+  function promote(part, staging, start, headers) {
+    replaceExtractedFeed(staging, dir);
+    renameSync(part, zipPath);
+    const fetchedAt = new Date().toISOString();
+    writeFileSync(
+      fetchedRecordPath(zipPath),
+      `${JSON.stringify({ url: publication.url, fetchedAt, feedStart: start, etag: headers.etag, lastModified: headers.lastModified })}\n`,
+    );
+    return fetchedAt;
+  }
 }
 
 /**
- * Get usable data for one feed. Never throws: the outcome says what happened.
- * Returns { dir, status, fetchedAt, message } — see scripts/gtfs-refresh.mjs.
+ * Get usable data for one publication of a feed. Never throws: the outcome says
+ * what happened. Returns { dir, status, fetchedAt, message } — see
+ * scripts/gtfs-refresh.mjs. `committed` is what the atlas on disk was built from.
  */
-function acquireFeed(feed, force, options = {}) {
+function acquireFeed(feed, publication, force, committed = {}) {
   mkdirSync(CACHE, { recursive: true });
-  const zipPath = join(CACHE, feed.zip);
-  const dir = join(CACHE, feed.slug);
+  const zipPath = join(CACHE, publication.zip);
+  const dir = zipPath.replace(/\.zip$/, "");
+  adoptKeptArchive(publication, zipPath);
 
   if (!force && existsSync(zipPath)) {
     try {
@@ -413,37 +441,32 @@ function acquireFeed(feed, force, options = {}) {
   if (force) console.log(`Refreshing ${feed.slug} from official zip…`);
   let fetchError;
   try {
-    return { dir, status: "fresh", fetchedAt: fetchFresh(feed, zipPath, dir, options.committedStart || "") };
+    return { dir, status: "fresh", fetchedAt: fetchFresh(feed, publication, zipPath, dir, committed) };
   } catch (error) {
     fetchError = error;
   }
 
   const message = refreshFailureMessage(fetchError, ROOT);
-  // A proven older CDN edge is not a failure and not a usable fallback.
-  // Rebuilding from it would downgrade the committed atlas. Leave both the
-  // atlas and the last good zip where they are.
-  if (fetchError instanceof StalePublicationError) {
+  const stale = fetchError instanceof StalePublicationError;
+  const kept = keptArchive(feed, zipPath, dir, committed.start || "");
+  // A proven older CDN edge is not a failure. The archive the atlas was built
+  // from is still right, so the city's other agencies can go on refreshing
+  // beside it. Without that archive the atlas and everything else stay put.
+  if (stale) {
     console.log(
       `  .. ${feed.slug}: stale CDN edge skipped (not a failure): live ${fetchError.liveDate} < committed ${fetchError.committedDate}. Keeping the newer atlas; no downgrade.`,
     );
     return {
-      dir,
+      dir: kept.usable ? dir : undefined,
       status: "stale-edge",
       message,
       liveDate: fetchError.liveDate,
       committedDate: fetchError.committedDate,
     };
   }
-  if (!existsSync(zipPath)) {
-    console.error(`  !! ${feed.slug}: ${message} — and there is no last good archive to fall back to.`);
-    return { dir, status: "failed", message };
-  }
-  try {
-    extractArchive(zipPath, dir, feed.slug);
-  } catch (error) {
-    const fallbackMessage = `${message}; last good archive unusable: ${refreshFailureMessage(error, ROOT)}`;
-    console.error(`  !! ${feed.slug}: ${fallbackMessage}`);
-    return { dir, status: "failed", message: fallbackMessage };
+  if (!kept.usable) {
+    console.error(`  !! ${feed.slug}: ${message}; ${kept.reason}`);
+    return { dir: undefined, status: "failed", message: `${message}; ${kept.reason}` };
   }
   const fetchedAt = readFetchedAt(zipPath);
   console.error(
@@ -453,12 +476,35 @@ function acquireFeed(feed, force, options = {}) {
   return { dir, status: "fallback", fetchedAt, message };
 }
 
+/** Whether the server put this copy up after the one the atlas was built from. */
+function publishedLater(lastModified, committedModified) {
+  const live = Date.parse(lastModified || "");
+  const known = Date.parse(committedModified || "");
+  return Number.isFinite(live) && Number.isFinite(known) && live > known;
+}
+
+/** The last good archive, unless it is missing, broken, or older than the atlas it would replace. */
+function keptArchive(feed, zipPath, dir, committedStart) {
+  if (!existsSync(zipPath)) return { usable: false, reason: "there is no last good archive to fall back to" };
+  try {
+    extractArchive(zipPath, dir, feed.slug);
+  } catch (error) {
+    return { usable: false, reason: `last good archive unusable: ${refreshFailureMessage(error, ROOT)}` };
+  }
+  const { start } = readPublicationDates(dir);
+  if (committedStart && start < committedStart) {
+    return { usable: false, reason: `last good archive starts ${start || "nowhere"}, before the committed atlas (${committedStart})` };
+  }
+  return { usable: true };
+}
+
 function validateZipArchive(zipPath) {
   const names = execFileSync("unzip", ["-Z1", zipPath], { encoding: "utf8" })
     .split(/\r?\n/)
     .map((name) => name.trim())
     .filter(Boolean);
   if (names.length > MAX_EXTRACTED_FILES) throw new Error(`GTFS archive has too many entries: ${zipPath}`);
+  if (new Set(names).size !== names.length) throw new Error(`GTFS archive names a file twice: ${zipPath}`);
   for (const name of names) {
     if (name.endsWith("/")) continue;
     if (!/^[A-Za-z0-9_.-]+$/.test(name)) throw new Error(`Unsafe GTFS archive entry: ${name}`);
@@ -515,7 +561,13 @@ function pickHeadsign(counts) {
   return best;
 }
 
-async function ingestFeed(region, feed, dir) {
+/** A latitude or longitude, or null. A blank one is unknown, not zero: 0,0 is in the Gulf of Guinea. */
+function coordinate(value, limit) {
+  const n = value === "" || value == null ? NaN : Number(value);
+  return Number.isFinite(n) && Math.abs(n) <= limit && n !== 0 ? n : null;
+}
+
+async function ingestFeed(region, feed, url, dir) {
   const p = (id) => prefixed(feed.prefix, id);
   console.log(`\nIngest ${region.name} / ${feed.agencyHint} (${feed.slug})`);
 
@@ -528,6 +580,7 @@ async function ingestFeed(region, feed, dir) {
   const calendarRows = readCsvSync(join(dir, "calendar.txt")).rows;
   const exceptionRows = readCsvSync(join(dir, "calendar_dates.txt")).rows;
   const transferRows = readCsvSync(join(dir, "transfers.txt")).rows;
+  const frequencyRows = readCsvSync(join(dir, "frequencies.txt")).rows;
 
   const routes = [];
   const routeById = new Map();
@@ -548,6 +601,7 @@ async function ingestFeed(region, feed, dir) {
   }
 
   const trips = new Map();
+  const tripList = [];
   const shapeVotes = new Map();
   const headsignVotes = new Map();
   for (const row of tripRows) {
@@ -556,13 +610,9 @@ async function ingestFeed(region, feed, dir) {
     const dir = Number(row.direction_id || 0) ? 1 : 0;
     const shapeId = p(row.shape_id || "");
     const headsign = row.trip_headsign || "";
-    trips.set(p(row.trip_id), {
-      routeId,
-      serviceId: p(row.service_id),
-      headsign,
-      dir,
-      shapeId,
-    });
+    const trip = { index: tripList.length, routeId, serviceId: p(row.service_id), headsign, dir, shapeId };
+    trips.set(p(row.trip_id), trip);
+    tripList.push(trip);
     const skey = `${routeId}|${dir}`;
     if (shapeId) {
       const votes = shapeVotes.get(skey) || new Map();
@@ -574,6 +624,15 @@ async function ingestFeed(region, feed, dir) {
       hv.set(headsign, (hv.get(headsign) || 0) + 1);
       headsignVotes.set(skey, hv);
     }
+  }
+
+  // A trip listed here runs every so many seconds; its stop_times only say how long it takes.
+  for (const row of frequencyRows) {
+    const trip = trips.get(p(row.trip_id));
+    const startSec = gtfsSeconds(row.start_time);
+    const endSec = gtfsSeconds(row.end_time);
+    if (!trip || startSec == null || endSec == null) continue;
+    (trip.frequencies ??= []).push({ startSec, endSec, headwaySec: Number(row.headway_secs) });
   }
 
   const wantedShapes = new Set();
@@ -601,9 +660,9 @@ async function ingestFeed(region, feed, dir) {
   await readCsvStream(join(dir, "shapes.txt"), (row) => {
     const shapeId = p(row.shape_id);
     if (!wantedShapes.has(shapeId)) return;
-    const lat = Number(row.shape_pt_lat);
-    const lon = Number(row.shape_pt_lon);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    const lat = coordinate(row.shape_pt_lat, 90);
+    const lon = coordinate(row.shape_pt_lon, 180);
+    if (lat === null || lon === null) return;
     const seq = Number(row.shape_pt_sequence || 0);
     const list = shapePoints.get(shapeId) || [];
     if (!exactShapes.has(shapeId) && list.length >= MAX_SHAPE_POINTS_PER_LINE) return;
@@ -628,15 +687,29 @@ async function ingestFeed(region, feed, dir) {
   const tripStopSeq = new Map();
   const timetableRaw = new Map();
   const stopRouteSet = new Map();
+  const stopTimes = new StopTimes();
+  const stopIds = [];
+  const stopNumber = new Map();
 
-  let timeRows = 0;
   await readCsvStream(join(dir, "stop_times.txt"), (row) => {
-    timeRows += 1;
     const trip = trips.get(p(row.trip_id));
     if (!trip) return;
     const stopId = p(row.stop_id);
     const dep = toMinutes(row.departure_time || row.arrival_time);
     const seq = Number(row.stop_sequence || 0);
+    if (stopId) {
+      let number = stopNumber.get(stopId);
+      if (number === undefined) stopNumber.set(stopId, (number = stopIds.push(stopId) - 1));
+      stopTimes.add(
+        trip.index,
+        number,
+        seq,
+        toMinutes(row.arrival_time),
+        toMinutes(row.departure_time),
+        row.pickup_type === "1",
+        row.drop_off_type === "1",
+      );
+    }
     if (stopId && dep != null) {
       const key = `${trip.routeId}\t${trip.headsign}\t${trip.dir}`;
       let byStop = timetableRaw.get(stopId);
@@ -666,17 +739,35 @@ async function ingestFeed(region, feed, dir) {
     if (wantedTripStops.has(tripId)) {
       const arr = toMinutes(row.arrival_time || row.departure_time);
       const list = tripStopSeq.get(tripId) || [];
-      list.push({ stopId, seq, min: arr ?? dep ?? 0 });
+      list.push({ stopId, seq, min: arr ?? -1 });
       tripStopSeq.set(tripId, list);
     }
   });
-  console.log(`  stop_times rows: ${timeRows.toLocaleString()}`);
+  const { patterns, skipped } = buildPatterns({ trips: tripList, stopTimes, stopIds });
+  const dates = serviceDates(
+    calendarRows.map((row) => ({
+      id: p(row.service_id),
+      start: row.start_date,
+      end: row.end_date,
+      days: [row.monday, row.tuesday, row.wednesday, row.thursday, row.friday, row.saturday, row.sunday].map(Number),
+    })),
+    exceptionRows.map((row) => ({ id: p(row.service_id), date: row.date, type: Number(row.exception_type || 1) })),
+  );
+  const span = serviceSpan(patterns, dates);
+  if (!span) throw new Error(`${feed.slug}: no trip runs on any date`);
+  console.log(
+    `  ${stopTimes.size.toLocaleString("en")} stop times in ${tripList.length.toLocaleString("en")} trips, ${patterns.length} patterns, ${span.start} to ${span.end}` +
+      Object.entries(skipped).map(([why, n]) => (n > 0 ? `; ${n} ${why} trip(s) left out` : "")).join(""),
+  );
 
   for (const route of routes) {
     for (const dir of [0, 1]) {
       const skey = `${route.id}|${dir}`;
       const tripId = representativeTrip.get(skey);
       const seq = (tripStopSeq.get(tripId) || []).slice().sort((a, b) => a.seq - b.seq);
+      const mins = seq.map((s) => s.min);
+      fillBlankTimes(mins, mins.slice());
+      seq.forEach((s, i) => (s.min = Math.max(0, mins[i])));
       const hops = [];
       for (let i = 1; i < seq.length; i++) {
         hops.push(Math.max(0, seq[i].min - seq[i - 1].min));
@@ -695,11 +786,12 @@ async function ingestFeed(region, feed, dir) {
   const childrenOf = new Map();
   const stops = [];
   for (const row of stopRows) {
-    const lat = Number(row.stop_lat);
-    const lon = Number(row.stop_lon);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const lat = coordinate(row.stop_lat, 90);
+    const lon = coordinate(row.stop_lon, 180);
+    if (lat === null || lon === null) continue;
+    // Entrances, path nodes and boarding areas (2, 3, 4) are not places a bus stops at.
     const kind = Number(row.location_type || 0);
-    if (kind === 2) continue;
+    if (kind !== 0 && kind !== 1) continue;
     const parent = p(row.parent_station) || undefined;
     if (parent) {
       const kids = childrenOf.get(parent) || [];
@@ -831,7 +923,7 @@ async function ingestFeed(region, feed, dir) {
     version: feedInfo.feed_version || "",
     attribution: feed.attribution,
     licenseUrl: feed.licenseUrl,
-    sourceUrl: feed.url,
+    sourceUrl: url,
     center: region.center,
     zoom: region.zoom,
     counts: {
@@ -846,7 +938,20 @@ async function ingestFeed(region, feed, dir) {
   console.log(
     `  packed ${feed.slug}: ${routes.length} routes, ${stops.length} stops, ${serviceIds.length} services`,
   );
-  return { meta, routes, stops, calendar, exceptions, transfers, services: serviceIds, timetable };
+  return { meta, routes, stops, calendar, exceptions, transfers, services: serviceIds, timetable, patterns, dates, span };
+}
+
+/** First and last date on which a trip really runs. */
+function serviceSpan(patterns, dates) {
+  let start = Infinity;
+  let end = -Infinity;
+  for (const id of new Set(patterns.flatMap((pattern) => [...pattern.services.keys()]))) {
+    for (const day of dates.get(id) ?? []) {
+      start = Math.min(start, day);
+      end = Math.max(end, day);
+    }
+  }
+  return start <= end ? { start: stampOf(start), end: stampOf(end) } : null;
 }
 
 function mergePieces(region, pieces) {
@@ -905,6 +1010,9 @@ function mergePieces(region, pieces) {
         attribution: piece.meta.attribution,
         licenseUrl: piece.meta.licenseUrl,
         sourceUrl: piece.meta.sourceUrl,
+        start: piece.meta.start,
+        end: piece.meta.end,
+        ...(piece.modified ? { modified: piece.modified } : {}),
       })),
       counts: {
         routes: routes.length,
@@ -1003,6 +1111,65 @@ function writeIndexFromDisk(outDir, regions, failures = []) {
 }
 
 /**
+ * What the files on disk were built from, agency by agency: the first day of its
+ * publication, the last, and when RTC's server says it was put up. An atlas from
+ * before agencies carried their own dates still has the primary's in `updated`.
+ */
+function readCommitted(cityDir, region) {
+  const meta = readOnDiskMeta(cityDir);
+  const agencies = new Map((meta?.agencies ?? []).map((row) => [row.id, row]));
+  return (feed) => {
+    const row = agencies.get(feed.agencyHint) ?? {};
+    const primary = feed === region.feeds[0];
+    return {
+      url: row.sourceUrl,
+      start: row.start ?? (primary ? meta?.updated : undefined),
+      end: row.end ?? (primary && region.feeds.length === 1 ? meta?.end : undefined),
+      modified: row.modified,
+    };
+  };
+}
+
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read every publication of one feed that could be had, and pick the one the
+ * atlas shows: the one in force today. The others go into trips.json, each for
+ * its own days.
+ */
+async function ingestPublications(region, feed, acquired, today) {
+  const pieces = [];
+  let missing = null;
+  for (const { publication, outcome } of acquired) {
+    if (!outcome.dir) {
+      missing ??= outcome;
+      continue;
+    }
+    const piece = await ingestFeed(region, feed, publication.url, outcome.dir);
+    if (rtcAkamaiUrl(publication.url)) {
+      const { lastModified } = readFetchedRecord(join(CACHE, publication.zip));
+      if (lastModified) piece.modified = lastModified;
+    }
+    pieces.push({ ...piece, outcome });
+  }
+  const chosen = publicationInForce(pieces.map((piece) => ({ ...piece.span, piece })), today);
+  // The file that is missing may be the one that covers today.
+  if (!chosen || (missing && !(chosen.start <= today && today <= chosen.end))) {
+    throw new Error(`feed ${feed.slug} unavailable: ${missing?.message ?? "no publication"}`);
+  }
+  // Once a season's file has taken over, the one listed before it may go dark at any time.
+  const inForce = acquired.findIndex(({ outcome }) => outcome === chosen.piece.outcome);
+  for (const { row } of acquired.slice(0, inForce)) if (["failed", "fallback"].includes(row.status)) row.status = "retired";
+  return { chosen: chosen.piece, others: pieces.filter((piece) => piece !== chosen.piece) };
+}
+
+/**
  * Build one city, all-or-nothing.
  *
  * Every feed is attempted, even after one fails, so each outcome is reported.
@@ -1012,82 +1179,123 @@ function writeIndexFromDisk(outDir, regions, failures = []) {
  * A stale-edge skip is returned separately and is not a failure.
  */
 async function ingestRegion(region, force, feedRows) {
-  // meta.updated is the primary feed's feed_start_date. Only that feed is
-  // guarded; a secondary feed must not be compared to the primary's date.
-  const committedStart = readOnDiskMeta(join(OUT, region.city))?.updated || "";
-  const acquired = region.feeds.map((feed, index) => {
-    const outcome = acquireFeed(feed, force, { committedStart: index === 0 ? committedStart : "" });
-    const row = { city: region.city, feed: feed.slug, agency: feed.agencyHint, url: feed.url, ...outcome, dir: undefined };
-    if (feed.successorFrom) row.successorFrom = feed.successorFrom;
-    feedRows.push(row);
-    return { feed, outcome, row };
+  const today = montrealYyyymmdd();
+  const dest = join(OUT, region.city);
+  const committedFor = readCommitted(dest, region);
+  const acquired = region.feeds.map((feed) => {
+    const committed = committedFor(feed);
+    const publications = feed.publications.map((publication) => {
+      // The committed dates only say anything about the address they came from.
+      const known = !committed.url || committed.url === publication.url ? committed : {};
+      const outcome = acquireFeed(feed, publication, force, known);
+      const row = { city: region.city, feed: feed.slug, agency: feed.agencyHint, url: publication.url, ...outcome, dir: undefined };
+      feedRows.push(row);
+      return { publication, outcome, row };
+    });
+    // Until the city is rebuilt, what is on disk is what riders have.
+    if (committed.end) publications[0].row.coverageEnd = committed.end;
+    return { feed, publications };
   });
 
-  const dead = acquired.find(({ outcome }) => outcome.status === "failed");
-  const staleEdgeFeed = acquired.find(({ outcome }) => outcome.status === "stale-edge");
-  const staleEdge = staleEdgeFeed
-    ? describeStaleEdgeSkip(
-        region.city,
-        staleEdgeFeed.feed,
-        staleEdgeFeed.outcome.liveDate,
-        staleEdgeFeed.outcome.committedDate,
-      )
+  const outcomes = acquired.flatMap(({ feed, publications }) => publications.map(({ outcome }) => ({ feed, outcome })));
+  const skipped = outcomes.find(({ outcome }) => outcome.status === "stale-edge");
+  const staleEdge = skipped
+    ? describeStaleEdgeSkip(region.city, skipped.feed, skipped.outcome.liveDate, skipped.outcome.committedDate)
     : null;
+  const dead = acquired.find(({ publications }) => publications.every(({ outcome }) => outcome.status === "failed"));
   if (dead) {
-    return {
-      failure: describeRefreshFailure(region.city, dead.feed, `feed ${dead.feed.slug} unavailable: ${dead.outcome.message}`),
-      staleEdge,
-    };
+    const why = dead.publications[0].outcome.message;
+    return { failure: describeRefreshFailure(region.city, dead.feed, `feed ${dead.feed.slug} unavailable: ${why}`), staleEdge };
   }
-  if (staleEdge) {
+  if (skipped && !skipped.outcome.dir) {
     console.log(`  .. ${region.city}: ${staleEdge.message} — committed atlas kept, no downgrade.`);
     return { staleEdge };
   }
 
   let merged;
+  let trips;
+  const pieces = [];
   try {
-    const pieces = [];
-    for (const { feed, outcome, row } of acquired) {
-      const piece = await ingestFeed(region, feed, outcome.dir);
-      row.coverageEnd = piece.meta.end;
-      pieces.push(piece);
+    const others = [];
+    for (const { feed, publications } of acquired) {
+      const found = await ingestPublications(region, feed, publications, today);
+      const known = [found.chosen, ...found.others];
+      const { end, resumes } = coveredThrough(known.map((piece) => piece.span), today);
+      Object.assign(publications[0].row, { coverageEnd: end, ...(resumes ? { resumes } : {}) });
+      found.chosen.meta.end = end;
+      pieces.push(found.chosen);
+      others.push(...found.others);
     }
     merged = mergePieces(region, pieces);
     await runCoverageAssert(merged);
+    trips = packTrips(
+      [...pieces, ...others, ...carriedPieces(dest, pieces, others, today)].map((piece) => ({
+        agency: piece.agency ?? piece.meta.agencyId,
+        start: piece.start ?? piece.span.start,
+        dates: piece.dates,
+        patterns: piece.patterns,
+        services: pieces.includes(piece) ? piece.services : [],
+        routes: piece.routes,
+        stops: piece.stops,
+      })),
+      { routes: new Set(merged.routes.map((route) => route.id)), stops: new Set(merged.stops.map((stop) => stop.id)) },
+    );
   } catch (error) {
-    return { failure: describeRefreshFailure(region.city, null, error, ROOT) };
+    return { failure: describeRefreshFailure(region.city, null, error, ROOT), staleEdge };
   }
 
-  const stale = acquired.filter(({ outcome }) => outcome.status === "fallback");
+  const stale = acquired.flatMap(({ feed }, i) =>
+    pieces[i].outcome.status === "fallback" ? [{ feed, outcome: pieces[i].outcome }] : [],
+  );
   if (stale.length) merged.meta.staleFeeds = stale.map(({ feed, outcome }) => staleFeedRecord(feed, outcome));
 
-  const dest = join(OUT, region.city);
+  const { meta, timetable, ...network } = merged;
+  // One name for the whole set. A phone that holds last hour's atlas and this
+  // hour's trips has services numbered one way and trips numbered another.
+  meta.build = createHash("sha256").update(JSON.stringify([meta, network, timetable, trips])).digest("hex").slice(0, 16);
+
   mkdirSync(dest, { recursive: true });
   const staged = [];
   try {
-    staged.push(
-      stageJson(join(dest, "atlas.json"), {
-        meta: merged.meta,
-        routes: merged.routes,
-        stops: merged.stops,
-        calendar: merged.calendar,
-        exceptions: merged.exceptions,
-        transfers: merged.transfers,
-        services: merged.services,
-      }),
-    );
-    staged.push(stageJson(join(dest, "timetable.json"), merged.timetable));
-    staged.push(stageJson(join(dest, "meta.json"), merged.meta));
+    staged.push(stageJson(join(dest, "atlas.json"), { meta, ...network }));
+    staged.push(stageJson(join(dest, "timetable.json"), timetable));
+    staged.push(stageJson(join(dest, "trips.json"), { build: meta.build, ...trips }));
+    staged.push(stageJson(join(dest, "meta.json"), meta));
   } catch (error) {
     discardStaged(staged);
     throw error;
   }
   commitStaged(staged);
   console.log(
-    `  wrote ${region.city}: ${merged.routes.length} routes, ${merged.stops.length} stops, ${merged.services.length} services` +
+    `  wrote ${region.city}: ${merged.routes.length} routes, ${merged.stops.length} stops, ${merged.services.length} services, build ${meta.build}` +
       (stale.length ? ` — STALE: ${stale.map(({ feed }) => feed.slug).join(", ")} from fallback archive` : ""),
   );
-  return null;
+  return { built: true, staleEdge };
+}
+
+/** The days an agency's new files leave out and the committed ones still know, from yesterday on. */
+function carriedPieces(dest, pieces, others, today) {
+  const atlas = readJson(join(dest, "atlas.json"));
+  const trips = readJson(join(dest, "trips.json"));
+  const yesterday = stampOf(dayOf(today) - 1);
+  return pieces.flatMap((piece) => {
+    const agency = piece.meta.agencyId;
+    const starts = [piece, ...others.filter((other) => other.meta.agencyId === agency)].map((other) => other.span.start);
+    const carried = carriedOver({ trips, atlas, agency, from: yesterday, until: starts.sort()[0] });
+    if (carried) console.log(`  ${agency}: ${carried.start} up to its new file's first day comes from the committed trips`);
+    return carried ?? [];
+  });
+}
+
+/** Delete cached archives of addresses that are no longer registered. */
+function dropRetiredArchives(regions) {
+  const registered = new Set(regions.flatMap((region) => region.feeds.flatMap((feed) => feed.publications.map(({ zip }) => zip))));
+  if (!existsSync(CACHE)) return;
+  for (const name of readdirSync(CACHE)) {
+    if (!name.endsWith(".zip") || registered.has(name)) continue;
+    rmSync(join(CACHE, name), { force: true });
+    rmSync(fetchedRecordPath(join(CACHE, name)), { force: true });
+  }
 }
 
 async function main() {
@@ -1106,13 +1314,13 @@ async function main() {
       cityFailures.push(outcome.failure);
       if (outcome.staleEdge) staleEdges.push(outcome.staleEdge);
       console.error(`  !! skipped ${region.city}, previous atlas kept: ${outcome.failure.message}`);
-    } else if (outcome?.staleEdge) {
-      staleEdges.push(outcome.staleEdge);
     } else {
-      citiesBuilt += 1;
+      if (outcome?.staleEdge) staleEdges.push(outcome.staleEdge);
+      if (outcome?.built) citiesBuilt += 1;
     }
   }
 
+  dropRetiredArchives(regions);
   const settled = settleRefreshRun({ citiesBuilt, feeds, cityFailures, staleEdges, endingFeeds: endingFeeds(feeds) });
   const report = settled.report;
   const reportPath = process.env.GTFS_REFRESH_REPORT || join(CACHE, "refresh-report.json");

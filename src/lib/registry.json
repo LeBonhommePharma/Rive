@@ -13,7 +13,6 @@
           "url": "https://cdn.rtcquebec.ca/Site_Internet/DonneesOuvertes/googletransit.zip",
           "attribution": "Informations publiques du Réseau de transport de la Capitale.",
           "slug": "rtc",
-          "zip": "rtc.zip",
           "prefix": "",
           "licenseUrl": "https://www.rtcquebec.ca/donnees-ouvertes"
         },
@@ -22,7 +21,6 @@
           "url": "https://www.stlevis.ca/sites/default/files/public/assets/gtfs/transit/gtfs_stlevis.zip",
           "attribution": "Horaires et parcours STLévis, données ouvertes.",
           "slug": "stlevis",
-          "zip": "stlevis.zip",
           "prefix": "stlevis:",
           "licenseUrl": "https://www.stlevis.ca/stlevis/donnees-ouvertes"
         }
@@ -44,7 +42,6 @@
           "url": "https://www.stm.info/sites/default/files/gtfs/gtfs_stm.zip",
           "attribution": "Horaires et parcours STM, données ouvertes.",
           "slug": "stm",
-          "zip": "stm.zip",
           "prefix": "",
           "licenseUrl": "https://www.stm.info/fr/a-propos/developpeurs"
         },
@@ -53,7 +50,6 @@
           "url": "https://stlaval.ca/datas/opendata/GTF_STL.zip",
           "attribution": "Horaires et parcours STL Laval, données ouvertes.",
           "slug": "stl",
-          "zip": "stl.zip",
           "prefix": "stl:",
           "licenseUrl": "https://stlaval.ca/affaires/donnees-ouvertes"
         },
@@ -61,12 +57,10 @@
           "agency": "RTL",
           "url": "https://gtfs.rtl-longueuil.qc.ca/archive/2026/RTL_202610291532.zip",
           "next": {
-            "from": "20270104",
             "url": "https://gtfs.rtl-longueuil.qc.ca/archive/2027/RTL_202611021138.zip"
           },
           "attribution": "Horaires et parcours RTL Longueuil, données ouvertes.",
           "slug": "rtl",
-          "zip": "rtl.zip",
           "prefix": "rtl:",
           "licenseUrl": "https://www.rtl-longueuil.qc.ca/donnees-ouvertes"
         }
@@ -88,7 +82,6 @@
           "url": "https://gtfs.sts.qc.ca:8443/gtfs/client/GTFS_clients.zip",
           "attribution": "Horaires et parcours STS Sherbrooke, données ouvertes.",
           "slug": "sts",
-          "zip": "sts.zip",
           "prefix": "",
           "licenseUrl": "https://www.sts.qc.ca/a-propos/la-sts/donnees-ouvertes/"
         }
@@ -105,12 +98,10 @@
           "agency": "STTR",
           "url": "https://sttr.qc.ca/app/uploads/2026/08/sttr_aut26.zip",
           "next": {
-            "from": "20261227",
             "url": "https://www.donneesquebec.ca/recherche/dataset/a2d3c9de-4045-41e3-b2ea-5bb64bd8c50f/resource/71d94f75-5a36-4789-b581-a21d49dcd5f5/download/hiv27_v1.zip"
           },
           "attribution": "Horaires et parcours STTR Trois-Rivières, données ouvertes.",
           "slug": "sttr",
-          "zip": "sttr.zip",
           "prefix": "",
           "licenseUrl": "https://www.donneesquebec.ca/recherche/dataset/gtsf"
         }

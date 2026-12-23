@@ -53,9 +53,13 @@ test("nothing is saved when it is empty, unchanged, or short of what was restore
   assert.equal(decide({ restored, present: {}, matchedKey }), "");
   assert.equal(decide({ restored, present: restored, matchedKey }), "");
   assert.equal(decide({ restored, present: set("new", "stm.zip", "stl.zip"), matchedKey }), "");
-  assert.equal(decide({ restored: set("old", "gone.zip"), present: set("new", ...FEEDS), matchedKey }), "");
   assert.equal(decide({ restored: null, present: set("new", "stm.zip"), matchedKey }), "", "no snapshot proves nothing");
   assert.equal(decide({ restored: {}, present: set("new", "stm.zip"), matchedKey }), PARTIAL_PREFIX, "an entry that unpacked to nothing");
+});
+
+test("an archive whose address was dropped from the registry holds nothing back", () => {
+  const restored = set("old", "gone.zip", ...FEEDS);
+  assert.equal(decide({ restored, present: set("new", ...FEEDS), matchedKey: "gtfs-archives-1-1" }), ARCHIVES_PREFIX);
 });
 
 test("the command line sees new downloads, and ignores half-finished ones", (t) => {
@@ -68,7 +72,7 @@ test("the command line sees new downloads, and ignores half-finished ones", (t) 
       env: { ...process.env, GTFS_ARCHIVE_DIR: dir, GITHUB_RUN_ID: "77", GITHUB_RUN_ATTEMPT: "2", MATCHED_KEY: "", ...env },
     }).trim();
   const registered = regionsFromCatalog(loadCatalogFromFile(fileURLToPath(new URL("../src/lib/registry.json", import.meta.url))))
-    .flatMap((region) => region.feeds.map((feed) => feed.zip));
+    .flatMap((region) => region.feeds.flatMap((feed) => feed.publications.map((publication) => publication.zip)));
   const download = (name) => writeFileSync(join(dir, name), "zip");
 
   run("snapshot");
