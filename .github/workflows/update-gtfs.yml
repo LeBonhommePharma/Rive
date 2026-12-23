@@ -27,11 +27,15 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
+    # Normally under ten minutes. curl gives a dead host about 5.5 minutes, and
+    # RTC three times that, so every agency down at once is still about 50: the
+    # run then ends by itself and says which feeds failed.
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           fetch-depth: 2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
 
@@ -41,21 +45,35 @@ jobs:
         run: curl --version | head -1
 
       - name: Test refresh bookkeeping
-        run: node --test scripts/gtfs-refresh.test.mjs
+        run: node --test scripts/gtfs-refresh.test.mjs scripts/gtfs-archives.test.mjs scripts/push-atlas.test.mjs
 
       # Last good archives from the previous run. When a feed cannot be fetched
       # the ingest rebuilds that feed from this copy and stamps the city's meta
       # with staleFeeds[].fetchedAt, instead of dropping the network. Only
       # archives that passed validation are ever promoted to *.zip, so nothing
       # corrupt can enter this cache.
+      #
+      # Only the newest entry is ever restored, so an entry that lacks a feed's
+      # archive loses it. scripts/gtfs-archives.mjs therefore decides what may
+      # be saved. gtfs-partial- entries come from runs that restored nothing
+      # and then missed a feed; they are read only when nothing better exists.
       - name: Restore last good archives
-        uses: actions/cache/restore@v4
+        id: restore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             .cache/gtfs/*.zip
             .cache/gtfs/*.zip.fetched.json
           key: gtfs-archives-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: gtfs-archives-
+          restore-keys: |
+            gtfs-archives-
+            gtfs-partial-
+
+      # Bookkeeping for the save below must never cost the refresh itself. When
+      # it fails, only a set that holds every feed is saved, or nothing.
+      - name: Note which archives were restored
+        continue-on-error: true
+        run: node scripts/gtfs-archives.mjs snapshot "$RUNNER_TEMP/restored-archives.json"
 
       # The ingest script uses only Node built-ins and the checked-in catalog;
       # installing the Next.js dependency tree is unnecessary for this job.
@@ -88,14 +106,27 @@ jobs:
           if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then exit "$code"; fi
           exit 0
 
+      # Also after a failed or cancelled ingest: the feeds it did fetch are good.
+      # Never after a fire drill, which leaves out feeds on purpose.
+      - name: Choose what to save the archives as
+        id: archives
+        if: always() && inputs.drill_unreachable == ''
+        continue-on-error: true
+        env:
+          MATCHED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+        run: |
+          key=$(node scripts/gtfs-archives.mjs key "$RUNNER_TEMP/restored-archives.json")
+          echo "Archive cache key: ${key:-none, nothing is saved}"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
       - name: Save last good archives
-        if: always()
-        uses: actions/cache/save@v4
+        if: always() && steps.archives.outputs.key != ''
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             .cache/gtfs/*.zip
             .cache/gtfs/*.zip.fetched.json
-          key: gtfs-archives-${{ github.run_id }}-${{ github.run_attempt }}
+          key: ${{ steps.archives.outputs.key }}
 
       - name: Keep the index timestamp stable when feeds did not change
         run: |
@@ -118,22 +149,13 @@ jobs:
 
       # Only a real run on main publishes. A dispatch from another branch or a
       # fire drill must never push main.
+      #
+      # A push that lands on main during the ingest is rebased onto, up to five
+      # times. One that changed public/data fails this step instead.
       - name: Commit changed atlas
         id: commit
         if: github.ref == 'refs/heads/main' && inputs.drill_unreachable == ''
-        run: |
-          set -euo pipefail
-          if git diff --quiet -- public/data; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "Official feeds unchanged."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/data
-          git commit -m "Refresh official GTFS data"
-          git push origin main
-          echo "changed=true" >> "$GITHUB_OUTPUT"
+        run: node scripts/push-atlas.mjs >> "$GITHUB_OUTPUT"
 
       - name: Start the transit deploy gate
         if: steps.commit.outputs.changed == 'true'

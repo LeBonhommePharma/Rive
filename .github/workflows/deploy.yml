@@ -36,11 +36,12 @@ concurrency:
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       sha256: ${{ steps.build.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
           cache: npm
@@ -94,6 +95,7 @@ jobs:
   publish:
     needs: gate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Trigger apex publish
         env:
@@ -127,8 +129,11 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          curl -fsSL -X POST \
-            -H "Authorization: Bearer $TOKEN" \
+          # The token goes in on stdin: a command line is readable by every
+          # process on the machine for as long as curl runs.
+          printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsSL -X POST \
+            --connect-timeout 10 --max-time 60 \
+            -H @- \
             -H "Accept: application/vnd.github+json" \
             https://api.github.com/repos/LeBonhommePharma/lebonhommepharma.github.io/dispatches \
             -d "{\"event_type\":\"transit-publish\",\"client_payload\":{\"ref\":\"${GITHUB_SHA}\"}}"

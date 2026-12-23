@@ -121,8 +121,9 @@ trajectories, and `stop_times` resolved against `calendar` / `calendar_dates`.
 
 **Refresh** — `.github/workflows/update-gtfs.yml`, cron `17 */6 * * *` (every six
 hours). Runs the ingest with `--force`, commits `public/data` only if it changed, then
-explicitly starts the deploy gate. It installs no dependencies: the ingest uses Node
-built-ins and the checked-in catalog only.
+explicitly starts the deploy gate. A push that lands on `main` during the ingest is
+rebased onto unless it changed `public/data` itself. The workflow installs no
+dependencies: the ingest uses Node built-ins and the checked-in catalog only.
 
 **Gate** — `.github/workflows/deploy.yml`. Gate A runs `npm test` and refuses to ship a
 red build. Gate B composes the publishable tree with `scripts/publish-transit.mjs
@@ -169,12 +170,8 @@ of the suite does not.
 `deploy.yml` triggers on `public/Transit/**`, `public/data/**`, `public/l10n/**`,
 `public/favicon.svg`, `scripts/publish-transit.mjs`, `scripts/*.test.mjs`,
 `package.json` and `.github/workflows/deploy.yml`. A commit that only touches
-`src/`, `ios/` or `native/` starts no workflow. `package.json` and
-`scripts/*.test.mjs` do, so Gate A runs `npm test` — `src/lib/*.test.ts` and
-`scripts/*.test.mjs` in one `node --test` process — when the test command or
-the script-side suite changes. CI staying quiet on a pull request that only
-touches `src/` is the path filter, not a failure. Use `workflow_dispatch` if
-you need the gate to run anyway.
+`src/`, `ios/` or `native/` publishes nothing. `ci.yml` has no path filter: it runs
+`tsc --noEmit`, `eslint` and `npm test` on every pull request and every push to `main`.
 
 Treat the ingest and the test suite as load-bearing. Do not weaken the gate to get a
 build out; `DEPLOY.md` documents the rollback path instead.
