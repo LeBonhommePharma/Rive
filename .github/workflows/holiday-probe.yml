@@ -1,0 +1,16 @@
+name: Holiday probe (temporary, branch only)
+on:
+  push:
+    branches: [fix/holiday-schedules]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --max-old-space-size=6144 scripts/holiday-probe.mjs
