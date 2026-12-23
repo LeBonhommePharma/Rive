@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
-import { describe, it, type TestContext } from "node:test";
+import { describe, it, mock } from "node:test";
 import { fetchJson, IDLE_TIMEOUT_MS, readJsonResponse } from "./client-http";
 
 const encoder = new TextEncoder();
@@ -25,11 +25,11 @@ function watch<T>(promise: Promise<T>) {
   return state;
 }
 
-function fakeFetch(t: TestContext, respond: (signal: AbortSignal) => Promise<Response>): AbortSignal[] {
+function fakeFetch(respond: (signal: AbortSignal) => Promise<Response>): AbortSignal[] {
   const signals: AbortSignal[] = [];
-  t.mock.method(globalThis, "fetch", (_url: string, init: RequestInit) => {
-    signals.push(init.signal!);
-    return respond(init.signal!);
+  mock.method(globalThis, "fetch", (_url: string, init: { signal: AbortSignal }) => {
+    signals.push(init.signal);
+    return respond(init.signal);
   });
   return signals;
 }
@@ -54,7 +54,8 @@ describe("client JSON requests", () => {
 
   it("gives up in French when the server never answers, and aborts the request", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
-    const signals = fakeFetch(t, (signal) => new Promise((_, reject) => {
+    t.after(() => mock.restoreAll());
+    const signals = fakeFetch((signal) => new Promise((_, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason));
     }));
     const state = watch(fetchJson("/api/cities"));
@@ -121,21 +122,13 @@ describe("client JSON requests", () => {
     assert.equal(await readJsonResponse(new Response(oversized), 4_000), "z".repeat(2_000));
   });
 
-  it("leaves no timer running once a request has settled", async (t) => {
-    const timers = new Set<unknown>();
-    const { setTimeout: start, clearTimeout: stop } = globalThis;
-    t.mock.method(globalThis, "setTimeout", (...args: Parameters<typeof start>) => {
-      const timer = start(...args);
-      timers.add(timer);
-      return timer;
-    });
-    t.mock.method(globalThis, "clearTimeout", (timer: ReturnType<typeof start>) => {
-      timers.delete(timer);
-      stop(timer);
-    });
-    await readJsonResponse(Response.json({ ok: true }));
-    await assert.rejects(readJsonResponse(new Response("no", { status: 500 })));
-    await settle();
-    assert.equal(timers.size, 0);
+  it("never gives up on a request that has already settled", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let gaveUp = 0;
+    const onIdle = () => { gaveUp += 1; };
+    await readJsonResponse(Response.json({ ok: true }), undefined, { onIdle });
+    await assert.rejects(readJsonResponse(new Response("no", { status: 500 }), undefined, { onIdle }));
+    t.mock.timers.tick(10 * IDLE_TIMEOUT_MS);
+    assert.equal(gaveUp, 0);
   });
 });
