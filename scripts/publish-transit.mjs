@@ -12,6 +12,7 @@
  *   verify-live     fetch the live URL and assert it serves what we built
  */
 
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
@@ -98,6 +99,34 @@ function compose() {
   console.log(`index-sha256=${sha256(readFileSync(join(out, "index.html")))}`);
 }
 
+/*
+ * Returns the first line of the syntax error, or "" if the file parses.
+ *
+ * `node --check` is NOT usable here. Everything shipped under /transit is an ES
+ * module, the repo declares no "type": "module", and for a bare .js file
+ * --check accepted 5 of the 6 broken inputs this gate exists to stop --
+ * including app.js truncated at 20k, 80k and 120k bytes, which is the realistic
+ * half-written-file case. A real module parse rejects all six. The parse runs in
+ * a child because vm.SourceTextModule needs --experimental-vm-modules.
+ */
+function moduleSyntaxError(path) {
+  const parse =
+    "const {readFileSync}=require('node:fs');const vm=require('node:vm');" +
+    "try{new vm.SourceTextModule(readFileSync(process.argv[1],'utf8'));}" +
+    "catch(e){console.error(e.message);process.exit(3);}";
+  const r = spawnSync(process.execPath, ["--experimental-vm-modules", "-e", parse, path], {
+    encoding: "utf8",
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  if (r.error) die(`could not parse-check ${path}: ${r.error.message}`);
+  if (r.status === 0) return "";
+  const lines = String(r.stderr || "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !/ExperimentalWarning|--trace-warnings/.test(l));
+  return lines[0] || `exit ${r.status}`;
+}
+
 function verifyArtifact() {
   const dir = arg("dir");
   const sha = arg("sha");
@@ -137,7 +166,14 @@ function verifyArtifact() {
   }
   ok(`${json} JSON files parse`);
 
-  for (const rel of files.filter((f) => f.endsWith(".js"))) js++;
+  const scripts = files.filter((f) => f.endsWith(".js"));
+  for (const rel of scripts) {
+    const bad = moduleSyntaxError(join(dir, rel));
+    if (bad) die(`${rel} is not parsable JavaScript: ${bad}`);
+    js++;
+  }
+  if (js !== scripts.length) die(`only ${js} of ${scripts.length} shipped scripts were checked`);
+  ok(`${js} JavaScript files parse`);
   console.log(`js-count=${js}`);
   console.log(`index-sha256=${sha256(readFileSync(index))}`);
   console.log(`file-count=${files.length}`);

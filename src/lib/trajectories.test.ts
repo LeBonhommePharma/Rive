@@ -50,7 +50,7 @@ import {
   rtcAkamaiUrl,
   trajectoryPublicationDecision,
 } from "../../scripts/gtfs-refresh.mjs";
-import type { Atlas, Timetable } from "./atlas/types";
+import type { Atlas, RouteDir, Timetable } from "./atlas/types";
 
 const SUPPORTED_CITIES = ["quebec", "montreal", "sherbrooke", "trois-rivieres"];
 const MAX_ZIP_BYTES = 128 * 1024 * 1024;
@@ -582,7 +582,7 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
         liveDirs += 1;
         directions += 1;
         const pattern = tripId ? sequenceOf(tripId) : { stops: [] as string[], hops: [] as number[] };
-        const storedDir = stored.dirs.find((item) => item.id === dir);
+        const storedDir: RouteDir | undefined = stored.dirs.find((item) => item.id === dir);
         assert.ok(storedDir, `${stored.shortName} (${routeId}) missing direction ${dir}`);
         assert.equal(storedDir.headsign, majority(headsignVotes.get(skey) || new Map()), `${routeId} dir ${dir} headsign`);
         const encoded = shapeId ? shapeLine.get(shapeId) || "" : "";

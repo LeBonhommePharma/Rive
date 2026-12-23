@@ -160,9 +160,19 @@ describe("city-scoped refresh skip", () => {
     const region = source.slice(source.indexOf("async function ingestRegion"));
     const body = region.slice(0, region.indexOf("\nasync function main"));
     const assertAt = body.indexOf("runCoverageAssert");
-    const firstWrite = body.indexOf("writeJson(");
     assert.ok(assertAt > 0, "ingestRegion must still run the coverage assert");
-    assert.ok(firstWrite > assertAt, "no city bytes may be written before coverage passes");
+    // Named helpers get renamed; the invariant is that NOTHING that puts bytes
+    // on disk runs before the coverage assert. Check every writer there is,
+    // and fail if a new one appears that this list does not know about.
+    const writers = ["writeJson(", "stageJson(", "commitStaged(", "writeFileSync(", "cpSync("];
+    const present = writers.filter((w) => body.includes(w));
+    assert.ok(present.length > 0, `ingestRegion writes nothing -- writers renamed again? ${writers}`);
+    for (const w of present) {
+      assert.ok(
+        body.indexOf(w) > assertAt,
+        `no city bytes may be written before coverage passes, but ${w} runs first`,
+      );
+    }
   });
 
   it("fails the run when no city could be built at all", () => {

@@ -1,6 +1,10 @@
 import type { Atlas } from "./atlas/types";
 import { weekdayMon0, yyyymmdd } from "./time";
 
+const MS_DAY = 86_400_000;
+/** 17:00 UTC is inside the civil day in Montréal year-round (noon EST, 13:00 EDT). */
+const MIDDAY_UTC_MS = 17 * 3_600_000;
+
 /** Only the calendar half of the atlas is read, so a calendar-only slice is enough. */
 export function activeServiceIndexes(
   atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
@@ -31,4 +35,27 @@ export function activeServiceIndexes(
   if (dailyIdx != null) active.add(dailyIdx);
 
   return active;
+}
+
+/**
+ * GTFS encodes service after midnight as 24:00+ on the PREVIOUS service date
+ * (reference/#stop_timestxt). A board read at 00:15 therefore has to consult
+ * yesterday's calendar as well as today's, or every trip the agency published
+ * as 24:xx-30:xx is invisible exactly when a rider most needs it.
+ *
+ * The step back is taken on the civil date, not by subtracting 24 h of
+ * milliseconds: in the hour after a spring-forward that subtraction lands two
+ * civil days back.
+ */
+export function previousServiceIndexes(
+  atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
+  date: Date,
+): Set<number> {
+  const stamp = yyyymmdd(date);
+  const utcMidnight = Date.UTC(
+    Number(stamp.slice(0, 4)),
+    Number(stamp.slice(4, 6)) - 1,
+    Number(stamp.slice(6, 8)),
+  );
+  return activeServiceIndexes(atlas, new Date(utcMidnight - MS_DAY + MIDDAY_UTC_MS));
 }

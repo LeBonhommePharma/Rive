@@ -924,11 +924,30 @@ function mergePieces(region, pieces) {
   };
 }
 
-function writeJson(path, data) {
+/**
+ * Stage one city file next to its destination, so the set can be swapped in
+ * together. `timetable.json` is 26 MB for Montréal and `s[]` in it is a
+ * positional index into `atlas.json`'s `services[]`: a run interrupted between
+ * the two writes leaves a new atlas beside an old timetable, and every
+ * departure then resolves against the wrong service. Nothing downstream can
+ * see that -- the files parse, the counts look sane, and Gate B passes.
+ */
+function stageJson(path, data) {
   const json = JSON.stringify(data);
-  writeFileSync(path, json);
+  writeFileSync(`${path}.tmp`, json);
   const mb = (Buffer.byteLength(json) / 1024 / 1024).toFixed(2);
   console.log(`  ${path.replace(ROOT + "/", "")}  ${mb} MB`);
+  return path;
+}
+
+/** Promote every staged file at once. A rename within a directory is atomic. */
+function commitStaged(paths) {
+  for (const path of paths) renameSync(`${path}.tmp`, path);
+}
+
+/** Drop staged files after a failure, so a half-written set is never promoted. */
+function discardStaged(paths) {
+  for (const path of paths) rmSync(`${path}.tmp`, { force: true });
 }
 
 async function runCoverageAssert(merged) {
@@ -1038,17 +1057,26 @@ async function ingestRegion(region, force, feedRows) {
 
   const dest = join(OUT, region.city);
   mkdirSync(dest, { recursive: true });
-  writeJson(join(dest, "atlas.json"), {
-    meta: merged.meta,
-    routes: merged.routes,
-    stops: merged.stops,
-    calendar: merged.calendar,
-    exceptions: merged.exceptions,
-    transfers: merged.transfers,
-    services: merged.services,
-  });
-  writeJson(join(dest, "timetable.json"), merged.timetable);
-  writeJson(join(dest, "meta.json"), merged.meta);
+  const staged = [];
+  try {
+    staged.push(
+      stageJson(join(dest, "atlas.json"), {
+        meta: merged.meta,
+        routes: merged.routes,
+        stops: merged.stops,
+        calendar: merged.calendar,
+        exceptions: merged.exceptions,
+        transfers: merged.transfers,
+        services: merged.services,
+      }),
+    );
+    staged.push(stageJson(join(dest, "timetable.json"), merged.timetable));
+    staged.push(stageJson(join(dest, "meta.json"), merged.meta));
+  } catch (error) {
+    discardStaged(staged);
+    throw error;
+  }
+  commitStaged(staged);
   console.log(
     `  wrote ${region.city}: ${merged.routes.length} routes, ${merged.stops.length} stops, ${merged.services.length} services` +
       (stale.length ? ` — STALE: ${stale.map(({ feed }) => feed.slug).join(", ")} from fallback archive` : ""),
