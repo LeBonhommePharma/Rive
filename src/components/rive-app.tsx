@@ -493,8 +493,8 @@ export function RiveApp() {
       const intent = await understandQuery(raw, cities as CityHint[]);
       if (intent.city && intent.city !== city && cities.some((entry) => entry.id === intent.city)) {
         // First-class city switch: load that network, then look the stop up there.
-        pendingLookup.current = intent.query;
         pickCity(intent.city, null);
+        pendingLookup.current = intent.query;
         return;
       }
       if (atlas) lookupRemoteStop(intent.query, atlas);
@@ -518,6 +518,8 @@ export function RiveApp() {
 
   function pickCity(next: CityId, nextVisit: CityVisit | null) {
     ++planRun.current;
+    // A lookup waiting for another city's network must not run on this one's.
+    pendingLookup.current = null;
     cancelLocation();
     departuresRun.current?.abort();
     setPlanning(false);
@@ -579,6 +581,7 @@ export function RiveApp() {
     const availableCity = cities.find((entry) => entry.id === detected);
     let note = "";
     if (availableCity && detected !== city) {
+      pendingLookup.current = null;
       setAtlas(null);
       setPois([]);
       setCity(availableCity.id);

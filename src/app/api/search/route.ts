@@ -13,8 +13,11 @@ export async function GET(request: Request) {
   const q = url.searchParams.get("q") || "";
   const lon = Number(url.searchParams.get("lon"));
   const lat = Number(url.searchParams.get("lat"));
-  if (!isCityId(city) || q.length > MAX_QUERY_TEXT_LENGTH) {
+  if (!isCityId(city)) {
     return Response.json({ error: "Ville inconnue." }, { status: 400 });
+  }
+  if (q.length > MAX_QUERY_TEXT_LENGTH) {
+    return Response.json({ error: "Recherche trop longue." }, { status: 400 });
   }
   const hasLon = url.searchParams.has("lon");
   const hasLat = url.searchParams.has("lat");

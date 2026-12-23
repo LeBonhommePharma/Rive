@@ -50,7 +50,8 @@ export function fold(value: unknown): string {
 function tokens(value: unknown): string[] {
   return fold(value)
     .split(/\s+/)
-    .filter((token) => token.length > 1)
+    // A lone letter is an elision ("d'Youville"); a lone digit is a line.
+    .filter((token) => token.length > 1 || /\d/.test(token))
     .map((token) => token.slice(0, 64))
     .slice(0, MAX_SEARCH_TOKENS);
 }
