@@ -1238,7 +1238,7 @@ async function ingestRegion(region, force, feedRows) {
         routes: piece.routes,
         stops: piece.stops,
       })),
-      { routes: new Set(merged.routes.map((route) => route.id)), stops: new Set(merged.stops.map((stop) => stop.id)) },
+      merged,
     );
   } catch (error) {
     return { failure: describeRefreshFailure(region.city, null, error, ROOT), staleEdge };

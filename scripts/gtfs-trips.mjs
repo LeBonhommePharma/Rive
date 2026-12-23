@@ -288,6 +288,28 @@ export function carriedOver({ trips, atlas, agency, from, until }) {
 }
 
 /**
+ * STTR numbers its stops afresh each season: `1` in the autumn file is `0:1` in
+ * the winter one. The code is what is printed on the pole, so a stop the atlas
+ * does not know, with the same agency and code as exactly one it does, is that stop.
+ * @returns {Map<string, string>} stop id to the atlas's id
+ */
+function stopTwins(publications, atlasStops) {
+  const known = new Set(atlasStops.map((stop) => stop.id));
+  const byCode = new Map();
+  for (const stop of atlasStops) {
+    if (!stop.code) continue;
+    const key = `${stop.agencyId}|${stop.code}`;
+    byCode.set(key, byCode.has(key) ? null : stop.id);
+  }
+  const twins = new Map();
+  for (const stop of publications.flatMap((publication) => publication.stops ?? [])) {
+    const twin = stop.code && !known.has(stop.id) ? byCode.get(`${stop.agencyId}|${stop.code}`) : null;
+    if (twin) twins.set(stop.id, twin);
+  }
+  return twins;
+}
+
+/**
  * One city's trips.json out of its agencies' publications.
  *
  * Around a change of file an agency has two publications. Both go in, each
@@ -298,9 +320,11 @@ export function carriedOver({ trips, atlas, agency, from, until }) {
  * @param {Array<{agency: string, start?: string, dates: Map<string, Set<number>>, patterns: object[],
  *   services?: string[], routes?: object[], stops?: object[]}>} publications  in the atlas's own order
  *   first; `start` is the first day the publication is in force
- * @param {{routes: Set<string>, stops: Set<string>}} atlas  ids the atlas already holds
+ * @param {{routes: Array<{id: string}>, stops: Array<{id: string, agencyId?: string, code?: string}>}} atlas
  */
 export function packTrips(publications, atlas) {
+  const atlasRoutes = new Set(atlas.routes.map((route) => route.id));
+  const sameStop = stopTwins(publications, atlas.stops);
   const services = [];
   const serviceIndex = new Map();
   const calendars = [];
@@ -338,7 +362,8 @@ export function packTrips(publications, atlas) {
 
   const stops = [];
   const stopIndex = new Map();
-  const numberOf = (id) => {
+  const numberOf = (own) => {
+    const id = sameStop.get(own) ?? own;
     let i = stopIndex.get(id);
     if (i === undefined) stopIndex.set(id, (i = stops.push(id) - 1));
     return i;
@@ -391,8 +416,9 @@ export function packTrips(publications, atlas) {
     for (const item of list) if (!known.has(item.id) && wanted(item)) out.set(item.id, item);
     return [...out.values()];
   };
-  const stopsExtra = extras(publications.flatMap((p) => p.stops ?? []), atlas.stops, (stop) => stopIndex.has(stop.id));
-  const routes = extras(publications.flatMap((p) => p.routes ?? []), atlas.routes, (route) => routesUsed.has(route.id));
+  const atlasStops = new Set(atlas.stops.map((stop) => stop.id));
+  const stopsExtra = extras(publications.flatMap((p) => p.stops ?? []), atlasStops, (stop) => stopIndex.has(stop.id));
+  const routes = extras(publications.flatMap((p) => p.routes ?? []), atlasRoutes, (route) => routesUsed.has(route.id));
 
   return {
     v: 1,
