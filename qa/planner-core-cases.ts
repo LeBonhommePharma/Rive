@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Atlas, AtlasRoute, AtlasStop, Itinerary, Place, Timetable, TripLeg } from "../src/lib/atlas/types";
-import { planTrip } from "../src/lib/planner";
+import { planTrip } from "../src/lib/schedule-testkit";
 import { itineraryCollection } from "../src/lib/map-legs";
 
 const NOW = 8 * 60;

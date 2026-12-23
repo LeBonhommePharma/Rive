@@ -623,12 +623,13 @@ function ownLeg(kind, minutes, meters, from, to) {
 function dressJourney(journey, clock) {
   const legs = journey.legs.map((leg, i) => {
     if (leg.kind === "transit") {
+      const detourShape = activeDetourForRoute(leg.routeId)?.shape;
       return {
         ...leg,
         clocks: [showTime(clock, leg.depart), showTime(clock, leg.arrive)],
         // An instant means the same thing tomorrow; a minute of the day does not.
         departAt: clock.origin + leg.depart * 60_000,
-        line: ridePath(state.net, leg, coordsFor),
+        line: ridePath(state.net, leg, detourShape ? () => coordsFor(detourShape) : coordsFor),
       };
     }
     const walk = ownLeg("walk", leg.minutes, leg.meters, leg.from, leg.to);
@@ -2984,7 +2985,7 @@ function draw() {
   const pitch = cam.pitch || 0;
   const zoom = cam.zoom;
   const view = viewBounds(w, h);
-  const detours = state.detours || [];
+  const detours = liveDetours();
   if (zoom >= 13.05) showLocalRoutes = true;
   else if (zoom < 12.8) showLocalRoutes = false;
   if (zoom >= 13.15 || !state.sheetOpen) showBusStops = true;

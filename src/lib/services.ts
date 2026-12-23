@@ -58,23 +58,6 @@ function serviceIndexesDaysAway(
 }
 
 /**
- * GTFS encodes service after midnight as 24:00+ on the PREVIOUS service date
- * (reference/#stop_timestxt). A board read at 00:15 therefore has to consult
- * yesterday's calendar as well as today's, or every trip the agency published
- * as 24:xx-30:xx is invisible exactly when a rider most needs it.
- *
- * The step back is taken on the civil date, not by subtracting 24 h of
- * milliseconds: in the hour after a spring-forward that subtraction lands two
- * civil days back.
- */
-export function previousServiceIndexes(
-  atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
-  date: Date,
-): Set<number> {
-  return serviceIndexesDaysAway(atlas, date, -1);
-}
-
-/**
  * Tomorrow's calendar, for the "first departure tomorrow" a board falls back to
  * once a line has run out for the day. Tomorrow is not always a copy of today:
  * on the evening of 24 December the next service day in Sherbrooke and

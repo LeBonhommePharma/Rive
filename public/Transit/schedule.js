@@ -65,16 +65,17 @@ export function serviceOrigin(day) {
 }
 
 /**
- * The instant of a wall-clock time on a day. Of a time the clocks skip, the one
- * an hour later; of a time they repeat, the first.
+ * The instant of a wall-clock time on a day. Of a time the clocks repeat, the
+ * first; of a time they skip, the one an hour later.
  */
 export function instantOf(day, minutes) {
-  const guess = serviceOrigin(day) + minutes * MINUTE_MS;
-  const seen = civilTime(guess);
-  const off = (day - seen.day) * DAY + minutes - seen.minutes;
-  if (off === 0) return guess;
-  const moved = guess + off * MINUTE_MS;
-  return civilTime(moved).minutes === ((minutes % DAY) + DAY) % DAY ? moved : guess;
+  const HOUR = 60 * MINUTE_MS;
+  const near = serviceOrigin(day) + minutes * MINUTE_MS;
+  const shows = (ms) => {
+    const seen = civilTime(ms);
+    return seen.day * DAY + seen.minutes === day * DAY + minutes;
+  };
+  return [near - HOUR, near].find(shows) ?? near + HOUR;
 }
 
 /* ---------------------------------------------------------------- network */
@@ -120,7 +121,6 @@ export function openNetwork(atlas, trips) {
     packed.s.forEach((stop, i) => calls[stop].push(p, i));
     for (const [, starts] of packed.t) lastMinute = Math.max(lastMinute, starts[starts.length - 1]);
     return {
-      index: p,
       route: routes.get(packed.r),
       dir: packed.d,
       headsign: packed.h,
@@ -129,6 +129,7 @@ export function openNetwork(atlas, trips) {
       noAlighting: new Set(packed.e),
       packed,
       runs: null,
+      leads: new Map(),
     };
   });
   return {
@@ -154,18 +155,7 @@ export function openNetwork(atlas, trips) {
 /** @typedef {ReturnType<typeof openNetwork>} Network */
 
 function runsOf(pattern) {
-  if (pattern.runs) return pattern.runs;
-  const list = pattern.packed.k.map(decodeRun);
-  const n = pattern.stops.length;
-  const minLeave = Array(n).fill(Infinity);
-  const maxLeave = Array(n).fill(-Infinity);
-  for (const { leave } of list) {
-    for (let i = 0; i < n; i++) {
-      minLeave[i] = Math.min(minLeave[i], leave[i]);
-      maxLeave[i] = Math.max(maxLeave[i], leave[i]);
-    }
-  }
-  return (pattern.runs = { list, minLeave, maxLeave });
+  return (pattern.runs ??= pattern.packed.k.map(decodeRun));
 }
 
 /** The services that run on a day (days since 1970). @param {Network} net */
@@ -225,7 +215,8 @@ export function platformIds(stop) {
  * Trips are read, not times: a bus that ends here does not leave here, and one
  * that only lets riders off is no use to someone waiting.
  *
- * Tomorrow's first departure is only told of a line that ran today and has run
+ * A board reaches 24 hours ahead: past that, a clock time stands for two
+ * departures. Tomorrow's first is only told of a line that ran today and has run
  * out. A line that did not run today says nothing about tomorrow.
  *
  * @param {Network} net
@@ -250,15 +241,16 @@ export function boardAt(net, stop, clock, { perLine = 6, isClosed } = {}) {
       const key = `${route.id}|${headsign}`;
       let line = lines.get(key);
       if (!line) lines.set(key, (line = { route, headsign, minutes: new Set(), ranToday: false, tomorrow: Infinity }));
-      const { list } = runsOf(pattern);
+      const runs = runsOf(pattern);
       for (const [services, starts, run] of pattern.packed.t) {
         for (const pass of clock.passes) {
           if (!services.some((s) => pass.services.has(s))) continue;
           if (pass.day === clock.day) line.ranToday = true;
           for (let i = 0; i < starts.length; i++) {
-            const leave = starts[i] + list[typeof run === "number" ? run : run[i]].leave[at] + pass.shift;
-            if (pass.day > clock.day) line.tomorrow = Math.min(line.tomorrow, leave);
-            else if (leave >= clock.now) line.minutes.add(leave);
+            const leave = starts[i] + runs[typeof run === "number" ? run : run[i]].leave[at] + pass.shift;
+            if (leave < clock.now) continue;
+            if (pass.day <= clock.day && leave < clock.now + DAY) line.minutes.add(leave);
+            else line.tomorrow = Math.min(line.tomorrow, leave);
           }
         }
       }
@@ -294,17 +286,15 @@ export function isServed(net, stop) {
 /* ---------------------------------------------------------------- walking */
 
 const WALK_METERS_PER_MINUTE = 75;
-/** Twenty minutes on foot, to the first stop or from the last. */
-export const MAX_ACCESS_METERS = 1500;
-/** Between two stops on the way. */
-export const MAX_TRANSFER_METERS = 800;
+/** Twenty minutes on foot in one go: to the first stop, between two rides, or from the last. */
+const MAX_WALK_METERS = 1500;
 /** Closer than this, the rider is at the stop. */
 const AT_STOP_METERS = 40;
 /** Off one bus and onto the next, at the least. */
 const MIN_CONNECTION = 2;
 const MAX_RIDES = 3;
 
-export function metersBetween(a, b) {
+function metersBetween(a, b) {
   const rad = Math.PI / 180;
   const s =
     Math.sin(((b.lat - a.lat) * rad) / 2) ** 2 +
@@ -386,7 +376,7 @@ function changesFrom(net, from) {
   const here = net.places[from];
   list = [];
   if (here) {
-    const near = new Map(stopsNear(net, here, MAX_TRANSFER_METERS).map(({ stop, meters }) => [stop, meters]));
+    const near = new Map(stopsNear(net, here, MAX_WALK_METERS).map(({ stop, meters }) => [stop, meters]));
     for (const id of platformIds(here).flatMap((x) => transferRules(net).partners.get(x) ?? [])) {
       const stop = net.stopIndex.get(id);
       if (stop !== undefined && !near.has(stop) && net.places[stop]) near.set(stop, metersBetween(here, net.places[stop]));
@@ -405,58 +395,70 @@ function changesFrom(net, from) {
 
 const lineups = new WeakMap();
 
-/** The trips of a pattern that run around `clock`, by the minute they set out. */
-function lineupOf(pattern, clock) {
+/**
+ * The trips of a pattern that run around `clock`, as lists in which no bus
+ * overtakes another: at every stop, the next one in the list is the next to
+ * come. One list is nearly always enough. An express that serves the same stops
+ * as a slower bus, and passes it on the way, makes a second.
+ */
+function lineupsOf(pattern, clock) {
   let ofClock = lineups.get(clock);
   if (!ofClock) lineups.set(clock, (ofClock = new Map()));
-  let lineup = ofClock.get(pattern.index);
-  if (lineup) return lineup;
-  const { maxLeave } = runsOf(pattern);
-  const longest = maxLeave[maxLeave.length - 1];
+  let lists = ofClock.get(pattern);
+  if (lists) return lists;
+  const runs = runsOf(pattern);
+  const longest = Math.max(...runs.map(({ leave }) => leave[leave.length - 1]));
   const trips = [];
   for (const [services, starts, run] of pattern.packed.t) {
     for (const pass of clock.passes) {
       if (!services.some((s) => pass.services.has(s))) continue;
       for (let i = 0; i < starts.length; i++) {
         const start = starts[i] + pass.shift;
-        if (start + longest >= clock.now) trips.push([start, typeof run === "number" ? run : run[i]]);
+        if (start + longest >= clock.now) trips.push({ start, run: typeof run === "number" ? run : run[i] });
       }
     }
   }
-  trips.sort((a, b) => a[0] - b[0]);
-  lineup = { starts: trips.map((trip) => trip[0]), runs: trips.map((trip) => trip[1]) };
-  ofClock.set(pattern.index, lineup);
-  return lineup;
+  trips.sort((a, b) => a.start - b.start);
+  lists = [];
+  for (const trip of trips) {
+    const list = lists.find((other) => staysBehind(pattern, trip, other[other.length - 1]));
+    if (list) list.push(trip);
+    else lists.push([trip]);
+  }
+  ofClock.set(pattern, lists);
+  return lists;
 }
 
-/** The first trip to leave stop `at` of a pattern at or after `ready`, before `before`. */
-function catchTrip(pattern, clock, at, ready, before) {
-  const { starts, runs } = lineupOf(pattern, clock);
-  const { list, minLeave, maxLeave } = runsOf(pattern);
+/** Whether a trip is never ahead of the one before it, at any stop. */
+function staysBehind(pattern, trip, before) {
+  if (trip.run === before.run) return trip.start >= before.start;
+  const key = `${before.run}|${trip.run}`;
+  let lead = pattern.leads.get(key);
+  if (lead === undefined) {
+    const [a, b] = [runsOf(pattern)[before.run], runsOf(pattern)[trip.run]];
+    lead = Math.max(...a.leave.map((minute, i) => Math.max(minute - b.leave[i], a.arrive[i] - b.arrive[i])));
+    pattern.leads.set(key, lead);
+  }
+  return trip.start - before.start >= lead;
+}
+
+/** The first trip of a lineup to leave stop `at` at or after `ready`. */
+function catchTrip(runs, trips, at, ready) {
   let lo = 0;
-  let hi = starts.length;
+  let hi = trips.length;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (starts[mid] + maxLeave[at] < ready) lo = mid + 1;
+    if (trips[mid].start + runs[trips[mid].run].leave[at] < ready) lo = mid + 1;
     else hi = mid;
   }
-  let best = null;
-  let leave = before;
-  for (let i = lo; i < starts.length && starts[i] + minLeave[at] < leave; i++) {
-    const minute = starts[i] + list[runs[i]].leave[at];
-    if (minute >= ready && minute < leave) {
-      best = { start: starts[i], run: runs[i], leave: minute };
-      leave = minute;
-    }
-  }
-  return best;
+  return trips[lo];
 }
 
 const lineKey = (route) => `${route.agencyId}|${route.shortName}`;
 
 /** The stops within reach of a place on foot, in metres. At a stop the rider named, there is no walk. */
 function onFoot(net, place) {
-  const reach = new Map(stopsNear(net, place, MAX_ACCESS_METERS).map(({ stop, meters }) => [stop, meters]));
+  const reach = new Map(stopsNear(net, place, MAX_WALK_METERS).map(({ stop, meters }) => [stop, meters]));
   const named = place.stopId ? net.stops.get(place.stopId) : undefined;
   for (const id of named ? platformIds(named) : []) {
     const stop = net.stopIndex.get(id);
@@ -501,34 +503,35 @@ function search(net, { from, to, clock, isClosed, banned, latest }) {
       const pattern = net.patterns[p];
       const { route, stops } = pattern;
       if (!route || banned?.has(lineKey(route))) continue;
-      let trip = null;
-      let boarded = -1;
-      for (let at = first; at < stops.length; at++) {
-        const stop = stops[at];
-        const closed = isClosed?.(route.id, net.places[stop]?.id);
-        if (trip && !closed && !pattern.noAlighting.has(at)) {
-          const minute = trip.start + runsOf(pattern).list[trip.run].arrive[at];
-          if (minute < bestArrive[stop] && minute < bestEnd) {
-            bestArrive[stop] = minute;
-            ride.set(stop, { pattern, board: boarded, alight: at, start: trip.start, run: trip.run, arrive: minute });
-            if (egress.has(stop)) {
-              const total = minute + minutesOnFoot(egress.get(stop));
-              if (total < bestEnd) {
-                bestEnd = total;
-                end = { stop, arrive: total };
+      const runs = runsOf(pattern);
+      for (const trips of lineupsOf(pattern, clock)) {
+        let trip = null;
+        let boarded = -1;
+        for (let at = first; at < stops.length; at++) {
+          const stop = stops[at];
+          const closed = isClosed?.(route.id, net.places[stop]?.id);
+          if (trip && !closed && !pattern.noAlighting.has(at)) {
+            const minute = trip.start + runs[trip.run].arrive[at];
+            if (minute < bestArrive[stop] && minute < bestEnd) {
+              bestArrive[stop] = minute;
+              ride.set(stop, { pattern, board: boarded, alight: at, start: trip.start, run: trip.run, arrive: minute });
+              if (egress.has(stop)) {
+                const total = minute + minutesOnFoot(egress.get(stop));
+                if (total < bestEnd) {
+                  bestEnd = total;
+                  end = { stop, arrive: total };
+                }
               }
             }
           }
-        }
-        if (closed || at === stops.length - 1 || pattern.noBoarding.has(at)) continue;
-        const from = ready[round].get(stop);
-        if (from === undefined) continue;
-        const leave = trip ? trip.start + runsOf(pattern).list[trip.run].leave[at] : Infinity;
-        if (from >= leave) continue;
-        const sooner = catchTrip(pattern, clock, at, from, leave);
-        if (sooner) {
-          trip = sooner;
-          boarded = at;
+          if (closed || at === stops.length - 1 || pattern.noBoarding.has(at)) continue;
+          const from = ready[round].get(stop);
+          if (from === undefined || (trip && from >= trip.start + runs[trip.run].leave[at])) continue;
+          const sooner = catchTrip(runs, trips, at, from);
+          if (sooner && sooner !== trip) {
+            trip = sooner;
+            boarded = at;
+          }
         }
       }
     }
@@ -615,7 +618,7 @@ function describeJourney(net, { legs: rides, arrive, access, egress }, from, to,
     const { route } = ride.pattern;
     const board = placeOf(net.places[ride.from]);
     const alight = placeOf(net.places[ride.to]);
-    const depart = ride.start + runsOf(ride.pattern).list[ride.run].leave[ride.board];
+    const depart = ride.start + runsOf(ride.pattern)[ride.run].leave[ride.board];
     if (i === 0) {
       if (minutesOnFoot(access) > 0) walk(access, minutesOnFoot(access), from, board);
     } else {
@@ -654,13 +657,17 @@ function describeJourney(net, { legs: rides, arrive, access, egress }, from, to,
 
 /* --------------------------------------------------------------- geometry */
 
+/** Encoded polylines count in 1e-5 of a degree. */
+const POLYLINE_STEP = 1e-5;
+
 /**
  * The part of a line's drawing that a ride covers, [lon, lat] points.
  *
  * A bus passes some corners twice, so the nearest point to a stop can be on the
- * way back. The ride's stops are matched to the drawing in order, all of them
- * together, for the least total distance. A ride that leaves the drawn course
- * (a short turn, a school variant) is drawn from stop to stop instead.
+ * way back. All the stops of the course are matched to the drawing in order,
+ * together, for the least total distance, and the ride is cut out of that. A
+ * ride that leaves the drawn course (a short turn, a school variant) is drawn
+ * from stop to stop instead.
  *
  * @param {Network} net
  * @param {{ routeId: string, dir: number, stopIds: string[] }} leg
@@ -668,39 +675,44 @@ function describeJourney(net, { legs: rides, arrive, access, egress }, from, to,
  * @returns {number[][]}
  */
 export function ridePath(net, leg, decode) {
-  const stops = leg.stopIds.map((id) => net.stops.get(id)).filter(Boolean);
-  const straight = stops.map((stop) => [stop.lon, stop.lat]);
+  const spot = (id) => net.stops.get(id);
+  const straight = leg.stopIds.map(spot).filter(Boolean).map((stop) => [stop.lon, stop.lat]);
   const drawn = net.routes.get(leg.routeId)?.dirs.find((dir) => dir.id === leg.dir);
-  if (!drawn?.line || !followsCourse(drawn.stops, leg.stopIds)) return straight;
+  const at = drawn?.line ? positionOn(drawn.stops, leg.stopIds) : -1;
+  if (at === -1 || !drawn.stops.every(spot)) return straight;
   const line = decode(drawn.line);
-  if (line.length < 2 || stops.length < 2) return straight;
-  const cos = Math.cos((stops[0].lat * Math.PI) / 180);
+  if (line.length < 2 || straight.length < 2) return straight;
+  const course = drawn.stops.map(spot);
+  const cos = Math.cos((course[0].lat * Math.PI) / 180);
   const gap = (stop, [lon, lat]) => ((lon - stop.lon) * cos) ** 2 + (lat - stop.lat) ** 2;
-  let cost = line.map((point) => gap(stops[0], point));
+  let cost = line.map((point) => gap(course[0], point));
   const came = [];
-  for (let s = 1; s < stops.length; s++) {
-    const next = Array(line.length);
-    const back = Array(line.length);
+  for (const stop of course.slice(1)) {
     let best = 0;
-    for (let v = 0; v < line.length; v++) {
+    const back = [];
+    cost = line.map((point, v) => {
       if (cost[v] < cost[best]) best = v;
-      next[v] = cost[best] + gap(stops[s], line[v]);
-      back[v] = best;
-    }
-    cost = next;
+      back.push(best);
+      return cost[best] + gap(stop, point);
+    });
     came.push(back);
   }
-  let last = 0;
-  for (let v = 1; v < line.length; v++) if (cost[v] < cost[last]) last = v;
-  let first = last;
-  for (let s = came.length - 1; s >= 0; s--) first = came[s][first];
-  return [straight[0], ...line.slice(first, last + 1), straight[straight.length - 1]];
+  const vertex = [cost.indexOf(Math.min(...cost))];
+  for (const back of came.reverse()) vertex.unshift(back[vertex[0]]);
+  const [first, last] = [vertex[at], vertex[at + leg.stopIds.length - 1]];
+  // The stop itself is added where the drawing starts or ends beside it, not where it is already a point of it.
+  const beside = (stop, v) => gap(stop, line[v]) > POLYLINE_STEP ** 2;
+  return [
+    ...(beside(course[at], first) ? [straight[0]] : []),
+    ...line.slice(first, last + 1),
+    ...(beside(course[at + leg.stopIds.length - 1], last) ? [straight[straight.length - 1]] : []),
+  ];
 }
 
-/** Whether a ride calls at the drawn trip's stops, one after the other. */
-function followsCourse(course, ride) {
+/** Where on the course a ride boards, if it calls at the course's stops one after the other. Otherwise -1. */
+function positionOn(course, ride) {
   for (let i = course.indexOf(ride[0]); i !== -1; i = course.indexOf(ride[0], i + 1)) {
-    if (ride.every((id, k) => course[i + k] === id)) return true;
+    if (ride.every((id, k) => course[i + k] === id)) return i;
   }
-  return false;
+  return -1;
 }

@@ -1,29 +1,23 @@
 #!/usr/bin/env node
 // Read-only capability audit, using synthetic schedules and the actual standalone
-// planner functions. Run: node --no-warnings qa/planner-atlas-cases.mjs
+// page's own functions. Run:
+// node --no-warnings --experimental-strip-types --import ./scripts/node-ts-hooks.mjs qa/planner-atlas-cases.mjs
 // Exit 1 means a requested capability failed; this is not a live-data validation.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import * as kit from "../public/Transit/rive-kit.js";
+import { ridePath } from "../public/Transit/schedule.js";
+import { appPage } from "../src/lib/app-page-testkit.ts";
+import { clockAt, networkOf } from "../src/lib/schedule-testkit.ts";
+import { decodePolyline } from "../src/lib/geo.ts";
 
 const appUrl = new URL("../public/Transit/app.js", import.meta.url);
 const kitUrl = new URL("../public/Transit/rive-kit.js", import.meta.url);
-const source = readFileSync(appUrl, "utf8");
-function extract(name) {
-  const start = source.indexOf(`function ${name}(`);
-  const end = source.indexOf("\n}\n", start);
-  if (start < 0 || end < start) throw new Error(`Missing source function: ${name}`);
-  return source.slice(start, end + 3);
-}
-const state = { atlas: null, timetable: {}, detours: [], bikes: [], locale: "en" };
-const context = vm.createContext({ ...kit, state, Date, Set, Map });
-vm.runInContext([
-  "atlasText", "haversineMeters", "stopHasService", "nearbyStops",
-  "mergeStopsWithDetours", "detourIsActive", "liveDetours", "liveStops",
-  "hopSum", "indexOnDir", "lookupIds", "nextDeparture", "planFromHere",
-  "formatMeters", "decodePolyline", "applyDetour",
-].map(extract).join("\n"), context);
+const scheduleUrl = new URL("../public/Transit/schedule.js", import.meta.url);
+const context = await appPage();
+const state = vm.runInContext("state", context);
+state.locale = "en";
 
 function encode(points) {
   let encoded = "", lat = 0, lon = 0;
@@ -49,12 +43,12 @@ const route = (id, type, stops, hops) => ({
 });
 const schedule = (r, t) => ({ r, d: 0, s: [0], t, h: r });
 function load(stops, routes, timetable) {
-  state.atlas = { stops, routes };
-  state.timetable = timetable;
+  state.atlas = { meta: {}, services: ["fixture"], stops, routes };
+  state.net = networkOf(state.atlas, timetable);
   state.detours = [];
   state.bikes = [];
 }
-const plan = (from, to) => context.planFromHere(from, to, 600, new Set([0]));
+const plan = (from, to) => context.planFromHere(from, to, { ...clockAt(600, new Set([0])), origin: 0 });
 const transitLegs = (trip) => trip.legs.filter((leg) => leg.kind === "transit");
 const describe = (trips) => trips.map((trip) => ({
   minutes: trip.minutes,
@@ -109,13 +103,19 @@ const timed = trips.filter((trip) => transitLegs(trip).length > 0);
 check("access_walk_catches_real_departure", "8-minute access walk misses 10:01; board at 10:30 and arrive 10:40", describe(timed),
   timed.length > 0 && timed.every((trip) => transitLegs(trip)[0].depart === 630 && trip.arrive === 640));
 
+const ridden = (points, first) => {
+  const stops = points.map(([lon, lat], i) => ({ id: `S${i}`, name: `S${i}`, lon, lat, routes: ["L"], kind: 0 }));
+  const atlas = { meta: {}, services: ["fixture"], stops, routes: [route("L", 3, stops, stops.slice(1).map(() => 5))] };
+  const net = networkOf(atlas, { S0: [schedule("L", [600])] });
+  return ridePath(net, { routeId: "L", dir: 0, stopIds: stops.slice(first).map((s) => s.id) }, decodePolyline);
+};
 const simple = [[-73.58, 45.50], [-73.57, 45.50], [-73.56, 45.50], [-73.55, 45.50]];
-const simpleExpected = simple.slice(1, 3);
-let actual = kit.lineSlice(simple, { lon: -73.57, lat: 45.50 }, { lon: -73.56, lat: 45.50 });
+const simpleExpected = simple.slice(1);
+let actual = ridden(simple, 1);
 check("simple_ridden_segment", simpleExpected, actual, JSON.stringify(actual) === JSON.stringify(simpleExpected));
 const loop = [[-73.57, 45.50], [-73.56, 45.50], [-73.56, 45.51], [-73.57, 45.50], [-73.57, 45.49]];
 const loopExpected = loop.slice(3);
-actual = kit.lineSlice(loop, { lon: -73.57, lat: 45.50 }, { lon: -73.57, lat: 45.49 });
+actual = ridden(loop, 3);
 check("loop_ridden_segment", "Ride starts at repeated point index 3; only final segment should be included", actual,
   JSON.stringify(actual) === JSON.stringify(loopExpected));
 
@@ -148,7 +148,7 @@ const observations = [{
 const passed = cases.filter((item) => item.passed).length;
 console.log(JSON.stringify({
   scope: "Synthetic capability checks of actual standalone source; no browser, network, live service, or street-routing validation.",
-  sourceSha256: Object.fromEntries([["public/Transit/app.js", appUrl], ["public/Transit/rive-kit.js", kitUrl]].map(([name, url]) => [name, createHash("sha256").update(readFileSync(url)).digest("hex")])),
+  sourceSha256: Object.fromEntries([["public/Transit/app.js", appUrl], ["public/Transit/rive-kit.js", kitUrl], ["public/Transit/schedule.js", scheduleUrl]].map(([name, url]) => [name, createHash("sha256").update(readFileSync(url)).digest("hex")])),
   summary: { total: cases.length, passed, failed: cases.length - passed, observations: observations.length },
   cases,
   observations,
