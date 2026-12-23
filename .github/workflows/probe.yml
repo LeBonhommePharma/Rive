@@ -1,0 +1,48 @@
+name: Probe feed facts
+on: { push: { branches: ["probe/feed-facts"] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+      - run: |
+          python3 - <<'PY'
+          import json,subprocess,zipfile,io,csv,collections,re
+          reg=json.load(open('src/lib/registry.json'))
+          for c in reg['cities']:
+              for f in c['gtfs']:
+                  urls=[f['url']]+([f['next']['url']] if f.get('next') else [])
+                  for u in urls:
+                      print('=====',f['slug'],u)
+                      r=subprocess.run(['curl','-sSL','--fail','--retry','3','--retry-all-errors','-o','/tmp/f.zip',u])
+                      if r.returncode: print('FAILED',r.returncode); continue
+                      z=zipfile.ZipFile('/tmp/f.zip')
+                      print('  '.join(f'{i.filename}:{i.file_size}' for i in z.infolist()))
+                      def rows(n):
+                          if n not in z.namelist(): return
+                          yield from csv.DictReader(io.TextIOWrapper(z.open(n),'utf-8-sig',newline=''))
+                      for n in ('feed_info.txt','agency.txt'):
+                          print(n,[dict(x) for x in rows(n)][:3])
+                      fr=list(rows('frequencies.txt')); print('frequencies',len(fr),[dict(x) for x in fr[:3]])
+                      st=list(rows('stops.txt')); print('stops',len(st),'loc',collections.Counter(x.get('location_type','') for x in st),'blank coords',sum(1 for x in st if not (x.get('stop_lat') or '').strip()),'parent',sum(1 for x in st if (x.get('parent_station') or '').strip()))
+                      print('quoted newline files',[n for n in z.namelist() if n!='stop_times.txt' and n!='shapes.txt' and any('\n' in str(v) for x in rows(n) for v in x.values())])
+                      cal=list(rows('calendar.txt')); cd=list(rows('calendar_dates.txt'))
+                      print('calendar',len(cal),min((x['start_date'] for x in cal),default=''),max((x['end_date'] for x in cal),default=''),'dates',len(cd),min((x['date'] for x in cd),default=''),max((x['date'] for x in cd),default=''))
+                      tr=collections.Counter(x.get('transfer_type','') for x in rows('transfers.txt')); print('transfers',tr)
+                      ncol=[k for k in (next(rows('transfers.txt'),{}) or {}).keys()]; print('transfer cols',ncol)
+                      blank=neg=0;pu=collections.Counter();do=collections.Counter();cnt=0;maxh=0;sec=collections.Counter()
+                      prev=None
+                      for x in rows('stop_times.txt'):
+                          cnt+=1
+                          a=(x.get('arrival_time') or '').strip(); d=(x.get('departure_time') or '').strip()
+                          if not a and not d: blank+=1
+                          else: maxh=max(maxh,int((d or a).split(':')[0]))
+                          pu[x.get('pickup_type','')]+=1; do[x.get('drop_off_type','')]+=1
+                          if a!=d: sec['wait']+=1
+                          sec['s'+(d or a or '::x').split(':')[2]] += 1 if (d or a).endswith(':00') else 0
+                      print('stop_times',cnt,'blank',blank,'pickup',pu,'dropoff',do,'maxhour',maxh,'arr!=dep',sec['wait'],'on the minute',sec['s00'])
+                      t=list(rows('trips.txt')); print('trips',len(t),'cols',list(t[0].keys()),'blocks',len({x.get('block_id') for x in t}),'noheadsign',sum(1 for x in t if not x.get('trip_headsign')))
+                      rt=list(rows('routes.txt')); print('routes',len(rt),collections.Counter(x['route_type'] for x in rt),dict(rt[0]))
+          PY
