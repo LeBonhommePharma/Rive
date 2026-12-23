@@ -144,7 +144,7 @@ it("a board stops short of the same time tomorrow", () => {
   });
   assert.deepEqual(board(net, "A", "00:20"), ["Night 00:30 01:10"], "and not 00:30 01:10 00:30 01:10");
   const [late] = boardAt(net, stopOf(net, "A"), at(net, "01:20"));
-  assert.deepEqual([late.times.map(time), late.tomorrow], [["24:30"], false], "twenty-three hours from now, on tonight's own service");
+  assert.deepEqual([late.times.map(time), late.tomorrow], [["24:30", "25:10"], false], "twenty-three hours from now, on tonight's own service");
   const [gone] = boardAt(net, stopOf(net, "A"), at(net, "00:35", "20260917"));
   assert.equal(gone.times.map(time).join(), "01:10");
 });

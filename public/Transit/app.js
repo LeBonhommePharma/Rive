@@ -868,12 +868,15 @@ function parseRealtimePayload(raw) {
         const trip = tripUpdate.trip || {};
         const routeId = trip.route_id || trip.routeId;
         const canceled = tripUpdate.schedule_relationship === 3 || trip.schedule_relationship === 3;
-        const stus = tripUpdate.stop_time_update || tripUpdate.stopTimeUpdate || [];
+        // One trip cancelled, or passing one stop by, says nothing about the rest of its line.
+        const oneTrip = Boolean(trip.trip_id || trip.tripId);
+        const stus = canceled && oneTrip ? [] : tripUpdate.stop_time_update || tripUpdate.stopTimeUpdate || [];
         if (stus.length) {
           for (const stu of stus.slice(0, 5000)) {
             const dep = stu.departure || stu.arrival || {};
             const stopId = stu.stop_id || stu.stopId;
             const skipped = stu.schedule_relationship === 1 || stu.scheduleRelationship === "SKIPPED";
+            if (skipped && oneTrip) continue;
             updates.push({
               routeId,
               stopId,
@@ -886,8 +889,7 @@ function parseRealtimePayload(raw) {
               else detours.push({ routeId, skipStopIds: [stopId] });
             }
           }
-        } else if (!canceled || !(trip.trip_id || trip.tripId)) {
-          // One cancelled trip that names no stop says nothing about the rest of its line.
+        } else if (!oneTrip) {
           updates.push({ routeId, canceled: Boolean(canceled) });
         }
       }
@@ -1305,7 +1307,7 @@ async function loadCityIndex() {
 /**
  * Look for a newer publication of the city's schedule. Asked by the rider, it
  * says how that went; on its own, once an hour, it only speaks through the times
- * it changes. After a city that failed to load, this is what tries it again.
+ * it changes. After a city that failed to load, asking is what tries it again.
  */
 async function refreshFeeds(asked) {
   const btn = document.getElementById("refresh");
@@ -1320,7 +1322,7 @@ async function refreshFeeds(asked) {
     btn.setAttribute("aria-busy", String(busy));
     btn.setAttribute("aria-label", title);
   };
-  const city = state.wantedCity || state.city;
+  const city = asked || !state.atlas ? state.wantedCity || state.city : state.city;
   say(true, undefined, "…", atlasText("Lecture des flux officiels…", "Reading official feeds…"));
   feedsReadAt = Date.now();
   try {

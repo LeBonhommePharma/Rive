@@ -274,7 +274,9 @@ export function parseRealtimePayload(raw: unknown): RealtimeBundle {
           tripUpdate.schedule_relationship === 3 ||
           tripUpdate.scheduleRelationship === "CANCELED" ||
           trip?.schedule_relationship === 3;
-        const stus = tripUpdate.stop_time_update ?? tripUpdate.stopTimeUpdate;
+        // One trip cancelled, or passing one stop by, says nothing about the rest of its line.
+        const oneTrip = Boolean(str(trip?.trip_id) || str(trip?.tripId));
+        const stus = canceled && oneTrip ? [] : tripUpdate.stop_time_update ?? tripUpdate.stopTimeUpdate;
         if (Array.isArray(stus) && stus.length) {
           for (const stu of stus.slice(0, MAX_REALTIME_ITEMS)) {
             const stop = asRecord(stu);
@@ -282,6 +284,7 @@ export function parseRealtimePayload(raw: unknown): RealtimeBundle {
             const dep = asRecord(stop.departure) || asRecord(stop.arrival);
             const stopId = str(stop.stop_id) || str(stop.stopId);
             const skipped = stop.schedule_relationship === 1 || stop.scheduleRelationship === "SKIPPED";
+            if (skipped && oneTrip) continue;
             updates.push({
               routeId,
               stopId,
@@ -291,7 +294,7 @@ export function parseRealtimePayload(raw: unknown): RealtimeBundle {
             });
             if (skipped && stopId) addSkip(detours, routeId, stopId);
           }
-        } else {
+        } else if (!oneTrip) {
           updates.push({ routeId, canceled: Boolean(canceled) });
         }
       }

@@ -11,12 +11,110 @@ import vm from "node:vm";
 
 const ROOT = new URL("../../public/Transit/", import.meta.url);
 
-export async function appPage(): Promise<vm.Context> {
+type Listener = (event: Record<string, unknown>) => void;
+
+/** A canvas nobody looks at: every call is accepted, and text has a width. */
+const paper: unknown = new Proxy(() => paper, {
+  get: (_, name) => (name === Symbol.toPrimitive ? () => 0 : name === "width" ? 10 : name === "data" ? new Uint8ClampedArray(4) : paper),
+  set: () => true,
+  apply: () => paper,
+});
+
+/** One element of the page: enough of it to be written to, pressed and read back. */
+class Box {
+  innerHTML = "";
+  textContent = "";
+  value = "";
+  title = "";
+  hidden = false;
+  tagName = "DIV";
+  [size: string]: unknown;
+  style: Record<string, unknown> = { setProperty() {} };
+  dataset: Record<string, string> = {};
+  attributes: Record<string, string> = {};
+  listeners = new Map<string, Listener[]>();
+  classes = new Set<string>();
+  classList = {
+    add: (...names: string[]) => names.forEach((name) => this.classes.add(name)),
+    remove: (...names: string[]) => names.forEach((name) => this.classes.delete(name)),
+    contains: (name: string) => this.classes.has(name),
+    toggle: (name: string, on = !this.classes.has(name)) => (on ? this.classes.add(name) : this.classes.delete(name)),
+  };
+  addEventListener(type: string, listener: Listener) {
+    this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]);
+  }
+  removeEventListener() {}
+  /** What happens on the page when the rider does this. */
+  fire(type: string, event: Record<string, unknown> = {}) {
+    for (const listener of this.listeners.get(type) ?? []) listener({ target: this, preventDefault() {}, stopPropagation() {}, ...event });
+  }
+  setAttribute(name: string, value: string) {
+    this.attributes[name] = value;
+  }
+  getAttribute(name: string) {
+    return this.attributes[name] ?? null;
+  }
+  removeAttribute(name: string) {
+    delete this.attributes[name];
+  }
+  contains(other: unknown) {
+    return other === this;
+  }
+  closest() {
+    return null;
+  }
+  querySelector() {
+    return null;
+  }
+  querySelectorAll() {
+    return [];
+  }
+  appendChild() {}
+  replaceChildren() {}
+  remove() {}
+  focus() {}
+  scrollTo() {}
+  scrollIntoView() {}
+  setPointerCapture() {}
+  getContext() {
+    return paper;
+  }
+  getBoundingClientRect() {
+    return { left: 0, top: 0, right: 390, bottom: 844, width: 390, height: 844, x: 0, y: 0 };
+  }
+  /** What a reader sees, without the markup. */
+  get text() {
+    return (this.innerHTML || this.textContent).replace(/<[^>]*>/g, " ").replaceAll("&#39;", "'").replaceAll("&amp;", "&").replace(/\s+/g, " ").trim();
+  }
+}
+
+/** A document whose elements come into being when they are asked for. Those named in `closed` start out hidden. */
+export function pageDocument(closed: string[] = []) {
+  const boxes = new Map<string, Box>();
+  const box = (id: string): Box => {
+    if (!boxes.has(id)) boxes.set(id, Object.assign(new Box(), { hidden: closed.includes(id) }));
+    return boxes.get(id)!;
+  };
+  return Object.assign(new Box(), {
+    box,
+    activeElement: null as Box | null,
+    getElementById: box,
+    createElement: () => new Box(),
+    body: new Box(),
+    documentElement: new Box(),
+  });
+}
+
+/**
+ * `globals` replace the inert ones: a document, a clock, a network. Given a
+ * document, the whole page runs: it wires itself up and loads its first city.
+ */
+export async function appPage(globals: Record<string, unknown> = {}): Promise<vm.Context> {
   const src = readFileSync(new URL("app.js", ROOT), "utf8");
   const afterImports = src.indexOf("\n", src.indexOf('from "./bikes.js";')) + 1;
   const beforeDom = src.indexOf('window.addEventListener("pagehide", cancelLocation);');
   assert.ok(afterImports > 0 && beforeDom > afterImports, "app.js no longer has the expected import/DOM boundary");
-  const slice = src.slice(afterImports, beforeDom).replaceAll("import.meta.url", JSON.stringify("https://rive.test/Transit/app.js"));
+  const slice = src.slice(afterImports, globals.document ? undefined : beforeDom).replaceAll("import.meta.url", JSON.stringify("https://rive.test/Transit/app.js"));
 
   const api: Record<string, unknown> = {};
   for (const m of ["webgpu", "celestial", "shade", "rive-kit", "buildings", "visibility", "schedule", "conditions", "bikes"]) {
@@ -27,14 +125,21 @@ export async function appPage(): Promise<vm.Context> {
     ...api, console, Math, Map, Set, JSON, Date, Number, String, Array, Object, Boolean, Promise, RegExp, Error,
     isFinite, isNaN, parseFloat, parseInt, encodeURIComponent, decodeURIComponent, structuredClone,
     URL, URLSearchParams, TextDecoder, AbortController, AbortSignal, Intl,
-    setTimeout, clearTimeout, setInterval, clearInterval, queueMicrotask,
+    clearTimeout, queueMicrotask,
+    // A page is never finished. The test process is.
+    setTimeout: (run: () => void, ms: number) => setTimeout(run, ms).unref(),
+    setInterval: () => 0, clearInterval() {},
+    devicePixelRatio: 1, innerWidth: 390, innerHeight: 844,
+    matchMedia: () => ({ matches: false, addEventListener: noop }),
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    history: { replaceState: noop },
     requestAnimationFrame: () => 0,
     performance: { now: () => 0 },
     location: { search: "", href: "https://rive.test/Transit/" },
     fetch: async () => ({ ok: false, status: 503 }),
     localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
     navigator: { language: "fr", userAgent: "node", geolocation: {} },
-    window: { addEventListener: noop, matchMedia: () => ({ matches: false, addEventListener: noop }), devicePixelRatio: 1 },
+    window: { addEventListener: noop, matchMedia: () => ({ matches: false, addEventListener: noop }), devicePixelRatio: 1, innerWidth: 390, innerHeight: 844 },
     document: {
       getElementById: () => null,
       createElement: () => ({ style: {}, classList: { add: noop, remove: noop, toggle: noop }, addEventListener: noop }),
@@ -42,6 +147,7 @@ export async function appPage(): Promise<vm.Context> {
       body: { classList: { add: noop, remove: noop } },
       documentElement: { style: { setProperty: noop } },
     },
+    ...globals,
   });
   vm.runInContext(slice, context, { filename: "app.js" });
   assert.equal(vm.runInContext("typeof planFromHere", context), "function", "app.js no longer defines planFromHere");
