@@ -53,3 +53,46 @@ jobs:
       # non-blocking job is a decision for the repo owner, not for this file.
       - name: Tests
         run: npm test
+
+  swift:
+    name: Swift · RiveKit and the iOS app
+    # Package.swift asks for Swift 6.2, which comes with Xcode 26.
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Record the toolchain
+        run: xcodebuild -version && swift --version && node --version && xcrun simctl list devices available
+
+      - name: RiveKit checks
+        run: scripts/swift-test
+
+      - name: RiveKit tests
+        if: ${{ !cancelled() }}
+        run: swift test --package-path native/RiveKit
+
+      - name: Build the iOS app
+        if: ${{ !cancelled() }}
+        run: |
+          xcodebuild -project ios/Rive.xcodeproj -scheme Rive \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/ios/DerivedData \
+            CODE_SIGNING_ALLOWED=NO -quiet build-for-testing
+
+      - name: Test the iOS app
+        run: |
+          phone=$(xcrun simctl list devices available --json |
+            jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))][-1].udid')
+          xcodebuild -project ios/Rive.xcodeproj -scheme Rive \
+            -destination "id=$phone" -derivedDataPath build/ios/DerivedData \
+            CODE_SIGNING_ALLOWED=NO test-without-building
+
+      # No target holds these yet, so nothing else would notice that they stopped compiling.
+      - name: Type-check the Watch and Live Activity sources
+        run: |
+          (cd native/RiveKit && xcodebuild -scheme RiveKit -destination 'generic/platform=watchOS Simulator' \
+            -derivedDataPath ../../build/watch CODE_SIGNING_ALLOWED=NO -quiet build)
+          xcrun --sdk iphonesimulator swiftc -typecheck -swift-version 6 -target arm64-apple-ios17.0-simulator \
+            -I build/ios/DerivedData/Build/Products/Debug-iphonesimulator ios/Rive/*.swift
+          xcrun --sdk watchsimulator swiftc -typecheck -swift-version 6 -target arm64-apple-watchos10.0-simulator \
+            -I build/watch/Build/Products/Debug-watchsimulator native/RiveWatch/*.swift ios/RiveWatch/*.swift
