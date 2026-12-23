@@ -20,7 +20,7 @@ import {
   parseResponseHeaders,
   trajectoryPublicationDecision,
 } from "../../scripts/gtfs-refresh.mjs";
-import type { Atlas, Timetable } from "./atlas/types";
+import type { Atlas, RouteDir, Timetable } from "./atlas/types";
 import { decodePolyline } from "./geo";
 import { activeServiceIndexes } from "./services";
 
@@ -231,10 +231,20 @@ describe("RTC route 807 live GTFS trajectories", () => {
         assert.ok(scheduled.length > 0, "live RTC feed has no calendar_dates");
         const scheduledStart = scheduled[0];
         const scheduledEnd = scheduled[scheduled.length - 1];
+        // RTC republishes with a window that begins at publication and drops
+        // past dates, so the effective date falls out of the feed a few days
+        // after the change -- and from then on every date the feed holds is
+        // already post-change. Asserting on the effective date itself therefore
+        // starts failing permanently once the window passes it (Gate A, runs
+        // 250990437052 / 251056658995 / 251134885638, all 20261222 onward).
+        // Assert instead on the first date the live feed actually covers at or
+        // after the change: inside this feed that date is equally post-change,
+        // and the check still fails if RTC ever ships a pre-change feed.
         assert.ok(
-          scheduledStart <= MARLY_RETURN_EFFECTIVE && scheduledEnd >= MARLY_RETURN_EFFECTIVE,
-          `live schedule ${scheduledStart}..${scheduledEnd} does not cover the Marly return effective ${MARLY_RETURN_EFFECTIVE} (feed_info ${feedInfo.feed_start_date}..${feedInfo.feed_end_date}, ${rtc.url})`,
+          scheduledEnd >= MARLY_RETURN_EFFECTIVE,
+          `live schedule ${scheduledStart}..${scheduledEnd} ends before the Marly return effective ${MARLY_RETURN_EFFECTIVE} (feed_info ${feedInfo.feed_start_date}..${feedInfo.feed_end_date}, ${rtc.url})`,
         );
+        const probeDate = scheduledStart > MARLY_RETURN_EFFECTIVE ? scheduledStart : MARLY_RETURN_EFFECTIVE;
 
         const routeIds = new Set<string>();
         await readCsv(join(feedDir, "routes.txt"), (row) => {
@@ -262,11 +272,11 @@ describe("RTC route 807 live GTFS trajectories", () => {
           if (!datesByService.has(trip.serviceId)) datesByService.set(trip.serviceId, serviceDates(trip.serviceId));
         }
         const runsOnOrAfter = (serviceId: string) =>
-          [...(datesByService.get(serviceId) || [])].some((stamp) => stamp >= MARLY_RETURN_EFFECTIVE);
+          [...(datesByService.get(serviceId) || [])].some((stamp) => stamp >= probeDate);
         const currentTrips = trips.filter((trip) => runsOnOrAfter(trip.serviceId));
         assert.ok(
           currentTrips.length > 0,
-          `no 807 trip is scheduled on or after ${MARLY_RETURN_EFFECTIVE}`,
+          `no 807 trip is scheduled on or after ${probeDate}`,
         );
 
         const wantedTrips = new Set(trips.map((trip) => trip.id));
@@ -318,7 +328,7 @@ describe("RTC route 807 live GTFS trajectories", () => {
           assert.equal(
             stopsOnTrip.includes(RETIRED_MARLY_STOP_ID),
             false,
-            `trip ${trip.id} on ${trip.serviceId} still serves retired Marly stop ${RETIRED_MARLY_STOP_ID} on or after ${MARLY_RETURN_EFFECTIVE}`,
+            `trip ${trip.id} on ${trip.serviceId} still serves retired Marly stop ${RETIRED_MARLY_STOP_ID} on or after ${probeDate}`,
           );
           const key = `${trip.shapeId}|${trip.direction}|${trip.headsign}`;
           const existing = patterns.get(key);
@@ -343,7 +353,7 @@ describe("RTC route 807 live GTFS trajectories", () => {
         const returning = patternList.filter((pattern) => pattern.stops.at(-1) === MARLY_QUAY_STOP_ID);
         assert.equal(outbound.length, 1, `expected one outbound 807 course from ${MARLY_QUAY_STOP_ID}, got ${patternList.map((p) => p.shapeId).join(",")}`);
         assert.equal(returning.length, 1, `expected one 807 return to ${MARLY_QUAY_STOP_ID}, got ${patternList.map((p) => `${p.shapeId}:${p.stops.at(-1)}`).join(",")}`);
-        assert.equal(patternList.length, 2, `dates >= ${MARLY_RETURN_EFFECTIVE} must be exactly the two Marly-quay courses`);
+        assert.equal(patternList.length, 2, `dates >= ${probeDate} must be exactly the two Marly-quay courses`);
         assert.match(outbound[0].headsign, /Youville/);
         assert.match(returning[0].headsign, /Pointe-de-Sainte-Foy/);
         assert.notEqual(outbound[0].shapeId, returning[0].shapeId);
@@ -376,7 +386,7 @@ describe("RTC route 807 live GTFS trajectories", () => {
           assert.equal(new Set(sequences).size, sequences.length, `shape ${pattern.shapeId} repeats shape_pt_sequence`);
           const official = ordered.map((point) => [point.lon, point.lat] as [number, number]);
           const encoded = encodePolyline(official);
-          const dir = route.dirs.find((item) => item.stops.join("\n") === pattern.stops.join("\n"));
+          const dir: RouteDir | undefined = route.dirs.find((item) => item.stops.join("\n") === pattern.stops.join("\n"));
           assert.ok(
             dir,
             `Rive has no 807 direction with the live stop sequence of ${pattern.shapeId} (${pattern.stops[0]} -> ${pattern.stops.at(-1)}, ${pattern.stops.length} stops)`,
@@ -428,13 +438,13 @@ describe("RTC route 807 live GTFS trajectories", () => {
           }
         }
 
-        const when = stampToUtc(MARLY_RETURN_EFFECTIVE);
+        const when = stampToUtc(probeDate);
         const active = activeServiceIndexes(atlas, when);
         const rows = (timetable[MARLY_QUAY_STOP_ID] || []).filter((row) => row.r === route.id);
         assert.ok(rows.length > 0, `Rive timetable has no route 807 departures at ${MARLY_QUAY_STOP_ID}`);
         assert.ok(
           rows.some((row) => row.t.length > 0 && row.s.some((index) => active.has(index))),
-          `Rive timetable does not schedule route 807 at ${MARLY_QUAY_STOP_ID} on ${MARLY_RETURN_EFFECTIVE}`,
+          `Rive timetable does not schedule route 807 at ${MARLY_QUAY_STOP_ID} on ${probeDate}`,
         );
         for (const row of rows) {
           for (const index of row.s) {
@@ -446,7 +456,7 @@ describe("RTC route 807 live GTFS trajectories", () => {
             // A matching date, a newer live feed, or an unreadable date does not.
             if (decision.mode !== "stale-edge" && !runsOnOrAfter(serviceId) && datesByService.has(serviceId)) {
               assert.fail(
-                `timetable service ${serviceId} at ${MARLY_QUAY_STOP_ID} is not a live 807 service on or after ${MARLY_RETURN_EFFECTIVE}`,
+                `timetable service ${serviceId} at ${MARLY_QUAY_STOP_ID} is not a live 807 service on or after ${probeDate}`,
               );
             }
           }
