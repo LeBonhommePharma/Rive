@@ -1,5 +1,5 @@
 {
-  "builtAt": "2026-12-23T23:43:34.200Z",
+  "builtAt": "2026-12-24T12:24:34.627Z",
   "cities": [
     {
       "city": "quebec",
@@ -78,7 +78,7 @@
       "counts": {
         "routes": 566,
         "stops": 17699,
-        "trips": 288429,
+        "trips": 288454,
         "services": 175,
         "timetableStops": 17626
       },
@@ -114,7 +114,7 @@
           "end": "20270404"
         }
       ],
-      "build": "3e8808bfe23890e2"
+      "build": "c37e1ed44d9be222"
     },
     {
       "city": "sherbrooke",
