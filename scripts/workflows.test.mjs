@@ -45,6 +45,12 @@ test("every job has a deadline", () => {
   }
 });
 
+test("a refresh that waited for another starts from what that one left", () => {
+  const refresh = read("update-gtfs.yml");
+  assert.match(refresh, /^ {2}cancel-in-progress: false$/m, "they queue");
+  assert.match(refresh, /uses: actions\/checkout@.*\n {8}with:\n(?: {10}.*\n)*? {10}ref: \$\{\{ github\.ref \}\}\n/);
+});
+
 test("a fire drill saves no archives and pushes nothing", () => {
   for (const name of ["Choose what to save the archives as", "Commit changed atlas"]) {
     assert.match(step("update-gtfs.yml", name), /^ {8}if: .*inputs\.drill_unreachable == ''$/m, name);
