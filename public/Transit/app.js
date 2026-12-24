@@ -3948,7 +3948,7 @@ function switchCity(city, visit) {
     /* ignore */
   }
   if (visit && city === state.city && state.atlas) {
-    coming = null;
+    if (coming?.city !== city) coming = null;
     state.wantedCity = city;
     applyVisit(visit);
     return;

@@ -240,6 +240,17 @@ describe("cities that come and go", () => {
     assert.equal(page.run("state.city"), "montreal");
   });
 
+  it("stays, when the rider asks for a district of it, though another city was on its way", async () => {
+    let arrive!: (montreal: Files) => void;
+    const page = await open({ ...two(), montreal: new Promise((done) => (arrive = done)) }, "08:00");
+    await page.load("quebec");
+    const gone = page.load("montreal");
+    page.run("switchCity('quebec', CITY_VISITS.find((visit) => visit.city === 'quebec'))");
+    arrive(two().montreal);
+    assert.equal(await gone, false);
+    assert.equal(page.run("state.city"), "quebec");
+  });
+
   it("does not take the rider back to the city they left while it was looking for news of it", async () => {
     const network: Record<string, Files> = two();
     const page = await open(network, "08:00");
