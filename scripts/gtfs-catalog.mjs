@@ -2,8 +2,8 @@
  * Pure GTFS city catalog: parse registry.json, map ingest regions, select --city.
  * Import-safe: no network, no writes, no ingest.
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { montrealYyyymmdd } from "./gtfs-coverage.mjs";
 
 function fail(message) {
   throw new Error(message);
@@ -26,19 +26,21 @@ function finiteNumber(value, label) {
 
 /**
  * An agency that publishes each season at its own address (RTL, STTR) has two
- * official feeds at the change of season, and they do not overlap: STTR's
- * autumn file ends 20261226 and its winter file starts 20261227. `next` names
- * the coming file and its first day. Until that day the current file is right
- * and the coming one is empty; from that day it is the other way round.
+ * official files around a change of season. `next` is the address of the coming
+ * one. Nobody types the date of the change: both files are read on every
+ * refresh, and each says for itself which days it covers.
  */
 function validateNext(next, label) {
   if (next === undefined) return undefined;
   if (!isPlainObject(next)) fail(`${label} next must be an object`);
-  const from = requiredString(next.from, `${label} next.from`);
-  if (!/^\d{8}$/.test(from)) fail(`${label} next.from must be YYYYMMDD`);
   const url = requiredString(next.url, `${label} next.url`);
   if (!url.startsWith("https://")) fail(`${label} next.url must be https`);
-  return { from, url };
+  return { url };
+}
+
+/** A cached archive is named after its address, so one season's file can never stand in for another's. */
+export function archiveName(slug, url) {
+  return `${slug}-${createHash("sha256").update(url).digest("hex").slice(0, 8)}.zip`;
 }
 
 function validateFeed(feed, cityId, index) {
@@ -48,10 +50,7 @@ function validateFeed(feed, cityId, index) {
   const url = requiredString(feed.url, `${label} url`);
   if (!url.startsWith("https://")) fail(`${label} url must be https`);
   const slug = requiredString(feed.slug, `${label} slug`);
-  const zip = requiredString(feed.zip, `${label} zip`);
-  if (zip.includes("/") || zip.includes("\\") || zip.includes("..")) {
-    fail(`${label} zip must be a file name`);
-  }
+  if (!/^[a-z0-9-]+$/.test(slug)) fail(`${label} slug must be lower-case letters, digits and hyphens`);
   const prefix = requiredString(feed.prefix, `${label} prefix`, { allowEmpty: true });
   const licenseUrl = requiredString(feed.licenseUrl, `${label} licenseUrl`);
   if (!licenseUrl.startsWith("https://")) fail(`${label} licenseUrl must be https`);
@@ -62,7 +61,6 @@ function validateFeed(feed, cityId, index) {
     url,
     ...(next ? { next } : {}),
     slug,
-    zip,
     prefix,
     licenseUrl,
     attribution,
@@ -113,13 +111,8 @@ export function loadCatalogFromFile(path) {
   return loadCatalog(parsed);
 }
 
-/** The publication that covers `today` (YYYYMMDD, America/Montreal), and the one still to come. */
-function publicationFor(feed, today) {
-  if (!feed.next) return { url: feed.url };
-  return today >= feed.next.from ? { url: feed.next.url } : { url: feed.url, successorFrom: feed.next.from };
-}
-
-export function regionsFromCatalog(catalog, today = montrealYyyymmdd()) {
+/** `publications` lists every address registered for a feed, the current one first. */
+export function regionsFromCatalog(catalog) {
   const loaded = loadCatalog(catalog);
   return loaded.cities.map((city) => ({
     city: city.id,
@@ -128,8 +121,11 @@ export function regionsFromCatalog(catalog, today = montrealYyyymmdd()) {
     zoom: city.zoom,
     feeds: city.gtfs.map((feed) => ({
       slug: feed.slug,
-      zip: feed.zip,
-      ...publicationFor(feed, today),
+      url: feed.url,
+      publications: [feed.url, ...(feed.next ? [feed.next.url] : [])].map((url) => ({
+        url,
+        zip: archiveName(feed.slug, url),
+      })),
       attribution: feed.attribution,
       licenseUrl: feed.licenseUrl,
       agencyHint: feed.agency,

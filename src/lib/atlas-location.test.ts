@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 import { applyPitch, invertPitch } from "../../public/Transit/buildings.js";
+import { MismatchedFiles, openNetwork } from "../../public/Transit/schedule.js";
 import { acceptRiderFix, emptyRiderStore, forgetInAppLocationGrant, cityAfterHereSample, escapeHtml } from "../../public/Transit/rive-kit.js";
 
 type Fix = { coords: { longitude: number; latitude: number; accuracy: number }; timestamp: number };
@@ -18,7 +19,7 @@ const unprojectionCode = source.slice(source.indexOf("function screenToWorld("),
 const applyHereCode = source.slice(source.indexOf("function applyHere("), source.indexOf("let toolStatusTimer"));
 const distanceCode = source.slice(source.indexOf("function haversineMeters("), source.indexOf("function stopHasService("));
 const citySwitchCode = source.slice(source.indexOf("function switchCity("), source.indexOf("let resizeTick"));
-const loadCityCode = source.slice(source.indexOf("let cityLoadRequest"), source.indexOf("function showLoadError("))
+const loadCityCode = source.slice(source.indexOf("async function fetchNetwork("), source.indexOf("function showLoadError("))
   .replaceAll("import.meta.url", '"https://rive.test/Transit/app.js"');
 
 function setup() {
@@ -88,30 +89,28 @@ function deferred<T>() {
 function withCityLoader(app: ReturnType<typeof setup>, holdQuebecAuxiliary = false) {
   const documents = new Map<string, ReturnType<typeof deferred<unknown>>>();
   const auxiliary = deferred<void>();
-  const auxiliaryStarted = deferred<void>();
+  const surrounded: string[] = [];
   Object.assign(app.context, {
-    URL, lineCache: new Map(), prepareAtlas: () => {}, hideLoadError: () => {},
+    URL, lineCache: new Map(), prepareAtlas: () => {}, hideLoadError: () => {}, paintSources: () => {},
+    openNetwork, MismatchedFiles, findStop: () => null,
     fetchJsonLimited: (url: URL) => {
       const result = deferred<unknown>();
       documents.set(url.pathname, result);
       return result.promise;
     },
     loadPois: () => {
-      if (holdQuebecAuxiliary && app.state.city === "quebec") {
-        auxiliaryStarted.resolve();
-        return auxiliary.promise;
-      }
-      return Promise.resolve();
+      return holdQuebecAuxiliary && app.state.city === "quebec" ? auxiliary.promise : Promise.resolve();
     },
+    startPoint: () => null, repaintTimes: () => surrounded.push(app.state.city),
     loadRealtime: () => Promise.resolve(), loadBikes: () => Promise.resolve(),
   });
-  app.run(`let buildingKey = '';\n${loadCityCode}`);
+  app.run(`const buildingsAsker = { forget() {} };\n${loadCityCode}`);
   const complete = (city: string) => {
     const center = city === "quebec" ? [-71.2082, 46.8131] : [-73.5673, 45.5017];
-    documents.get(`/Transit/data/${city}/atlas.json`)!.resolve({ meta: { center, city, zoom: 14, attribution: "fixture" }, stops: [] });
-    documents.get(`/Transit/data/${city}/timetable.json`)!.resolve({});
+    documents.get(`/Transit/data/${city}/atlas.json`)!.resolve({ meta: { center, city, zoom: 14, attribution: "fixture", build: city }, routes: [], stops: [] });
+    documents.get(`/Transit/data/${city}/trips.json`)!.resolve({ v: 1, build: city, from: "20261223", services: [], stops: [], patterns: [] });
   };
-  return { complete, auxiliary, auxiliaryStarted };
+  return { complete, auxiliary, surrounded };
 }
 
 const fix = (at = Date.now()): Fix => ({ coords: { longitude: -73.5673, latitude: 45.5017, accuracy: 36 }, timestamp: at });
@@ -332,18 +331,21 @@ test("atlas ignores a previous city's JSON response after a newer city has loade
   assert.equal(app.state.city, "montreal");
 });
 
-test("atlas does not run a previous city's completion action after its late auxiliary feeds finish", async () => {
+test("atlas shows a city before its bikes are in, and does nothing with them once the rider has left", async () => {
   const app = setup();
   const loader = withCityLoader(app, true);
+  const settled = () => new Promise((done) => setImmediate(done));
   const older = app.run("loadCity('quebec')") as Promise<boolean>;
   loader.complete("quebec");
-  await loader.auxiliaryStarted.promise;
+  assert.equal(await older, true);
   const newer = app.run("loadCity('montreal')") as Promise<boolean>;
   loader.complete("montreal");
-  await newer;
+  assert.equal(await newer, true);
+  await settled();
+  assert.deepEqual(loader.surrounded, ["montreal"]);
   loader.auxiliary.resolve();
-  assert.equal(await older, false);
-  assert.equal(app.state.city, "montreal");
+  await settled();
+  assert.deepEqual(loader.surrounded, ["montreal"]);
 });
 
 test("atlas late city data cannot move the reticle during a manual departure choice", async () => {
@@ -430,16 +432,17 @@ test("atlas background replanning preserves the camera and destination search wh
   for (const haveTrip of [true, false]) {
     const app = setup();
     let fitted = 0;
+    Object.assign(app.state, { net: {}, at: null });
     const itineraries = haveTrip ? [{ minutes: 4, gap: 0, mix: "walk", legs: [] }] : [];
     Object.assign(app.element("trips"), { querySelectorAll: () => [] });
     Object.assign(app.context, {
-      riderPoint: () => app.state.camera, clockMinutes: () => 720, activeServiceIndexes: () => [],
-      previousServiceIndexes: () => [], followingServiceIndexes: () => [],
+      riderPoint: () => app.state.camera, currentClock: () => ({ now: 720 }), whenText: () => "à 12:00",
+      currentTrip: () => null,
       planFromHere: () => itineraries, fitTrip: () => fitted++, tripMix: () => "walk",
-      originDescription: () => "départ choisi", escapeHtml: (value: string) => value, formatClock: () => "12:00",
+      originDescription: () => "départ choisi", escapeHtml: (value: string) => value,
     });
     const renderCode = source.slice(source.indexOf("function renderTrips("), source.indexOf("function currentTrip("));
-    const planCode = source.slice(source.indexOf("function openPlan("), source.indexOf("function openStop("));
+    const planCode = source.slice(source.indexOf("let plannedFor"), source.indexOf("function openStop("));
     app.run(renderCode + planCode);
     app.element("dest-hits").innerHTML = "new destination suggestions";
     app.run("state.tripIndex = 0; openPlan({ name: 'Target', lon: -73.5, lat: 45.5 }, true)");
@@ -556,6 +559,7 @@ test("atlas rendered trip cards show the fastest option and the actual gap in th
   const app = setup();
   Object.assign(app.element("trips"), { querySelectorAll: () => [] });
   Object.assign(app.context, { escapeHtml, originDescription: () => "origin", tripMix: () => "walk" });
+  Object.assign(app.state, { at: null });
   const renderer = source.slice(source.indexOf("function renderTrips("), source.indexOf("function currentTrip("));
   app.run(renderer + "state.trips = [{minutes: 5, gap: 0, legs: []}, {minutes: 8, gap: 3, legs: []}]; state.tripIndex = 0; renderTrips()");
   assert.match(app.element("trips").innerHTML, /<div class="gap">Le plus vite<\/div>/);

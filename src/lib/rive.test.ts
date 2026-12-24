@@ -8,16 +8,16 @@ import type { Atlas, AtlasStop, Timetable } from "./atlas/types";
 import { parseTransitQuery } from "./assist";
 import { feedUrl, mergeStations } from "./bikeshare";
 import { feedUrl as shippedFeedUrl } from "../../public/Transit/bikes.js";
-import { daytimeClock, eveningClock } from "./clock";
+import { daytimeClock, eveningClock, jointDaytimeClock } from "./clock";
 
 /** The source feed each fixture stop belongs to: Youville/Laval are RTC, Berri/McGill are STM. */
 const FEED = { quebec: "quebec/RTC", montreal: "montreal/STM" } as const;
 import { pickLocale } from "./i18n";
-import { connectorWalk, departuresAtStop, planTrip } from "./planner";
+import { departuresAtStop, nextDueOnLine, planTrajectories, planTrip } from "./schedule-testkit";
 import { resolveSearchAction } from "./search-submit";
-import { collapseDueByDirection, lineByShortNameOrColor, nearbyLines, nextDueOnLine } from "./lines";
+import { collapseDueByDirection, lineByShortNameOrColor, nearbyLines } from "./lines";
 import { nearbyStations } from "./bikeshare";
-import { decodePolyline } from "./geo";
+import { decodePolyline, haversineMeters } from "./geo";
 import { headingFromSample } from "./heading";
 import { acceptRiderFix, emptyRiderStore, forgetInAppLocationGrant, isCrowdProbeSource } from "./rider";
 import {
@@ -32,7 +32,7 @@ import {
 import { remainMinutes, watchPulseFromPayload } from "./watch-remain";
 import { applyLivePulse, boardingStopName, livePulseEnd, livePulseFromTransit } from "./live-pulse";
 import { altitudeLiftPx, applyPitch, formatMeters, invertPitch, METRO_DEPTH_M } from "./geo";
-import { mixLabel, planTrajectories, rankByDoorToDoor } from "./trajectory";
+import { mixLabel, rankByDoorToDoor } from "./trajectory";
 import { buildingHeightMeters, extrudeOffsetPx, overpassPostBody, overpassQuery, parseOverpassBuildings, wallQuads } from "./buildings";
 import { fold, firstStopFromQuery, nearbyStops, pinHereForCity, placeFromStop, searchAtlas, stopHasService } from "./search";
 import { activeServiceIndexes } from "./services";
@@ -163,7 +163,7 @@ describe("hostile user input", () => {
     assert.doesNotMatch(html, /id="clock-os"/);
     assert.doesNotMatch(html, /id="clock-24"/);
     assert.match(html, /class="tools"/);
-    assert.match(src, /classList\.add\("busy"\)/);
+    assert.match(src, /classList\.toggle\("busy", busy\)/);
     assert.doesNotMatch(src, /hereBtn\.textContent = t\.myPosition/);
     assert.doesNotMatch(src, /btn\.textContent = "Actualiser"/);
     assert.match(src, /prefersHour12/);
@@ -174,13 +174,13 @@ describe("hostile user input", () => {
     assert.match(src, /sheetOpen/);
     assert.match(src, /pickPois|pois/);
     assert.match(src, /applyTripUpdatesToDue\(scheduled, state\.tripUpdates/);
-    assert.match(src, /await loadRealtime\(\);/);
+    assert.match(src, /await Promise\.allSettled\(\[loadRealtime\(\), loadBikes\(\)\]\);/);
     assert.match(src, /async function loadRealtime/);
     assert.match(src, /parseRealtimePayload/);
-    assert.match(src, /state\.vehicles = vehicles/);
+    assert.match(src, /state\.vehicles = news\.vehicles/);
     assert.match(src, /applyDetour|state\.detours/);
     assert.match(src, /overlayWithVehicles|vehiclesOnRoute/);
-    assert.match(src, /shouldFetchZip|userDeclared|feedIsStale/);
+    assert.match(src, /meta\.build !== state\.atlas\.meta\.build/);
     assert.match(src, /watchPosition/);
     assert.match(src, /headingFromSample/);
     assert.match(src, /acceptRiderFix/);
@@ -217,18 +217,6 @@ describe("hostile user input", () => {
     assert.equal(resolveSearchAction({ from, to, query: "Berri" }), "plan");
     assert.equal(resolveSearchAction({ from, to, query: "" }), "plan");
     assert.equal(resolveSearchAction({ from: null, to: null, query: "   " }), "none");
-  });
-
-  it("walk connector between two different real Montréal stations has a measured gap", () => {
-    const { atlas } = loadCity("montreal");
-    const alight = atlas.stops.find((s) => s.id === "STATION_M146");
-    const board = atlas.stops.find((s) => s.id === "STATION_M140");
-    assert.ok(alight && board);
-    const gap = connectorWalk(alight, board, 3);
-    assert.equal(gap.from.stopId, alight.id);
-    assert.equal(gap.to.stopId, board.id);
-    assert.ok(gap.meters > 80);
-    assert.ok(gap.minutes >= 2);
   });
 
   it("departures and plan stay empty-safe on empty service days and identical places", () => {
@@ -654,20 +642,30 @@ describe("service day and next passages", () => {
 });
 
 describe("walk transfer connector", () => {
-  it("walks from the alight stop to a different board stop with the real gap", () => {
-    const montreal = loadCity("montreal");
-    const alight = montreal.atlas.stops.find((s) => s.id === "STATION_M146");
-    const board = montreal.atlas.stops.find((s) => s.id === "STATION_M140");
-    assert.ok(alight);
-    assert.ok(board);
-    const gap = connectorWalk(alight, board, 3);
-    assert.equal(gap.kind, "walk");
-    assert.notEqual(gap.from.stopId, gap.to.stopId);
-    assert.equal(gap.to.stopId, board.id);
-    assert.ok(gap.meters > 80);
-    const same = connectorWalk(alight, undefined, 3);
-    assert.equal(same.from.stopId, same.to.stopId);
-    assert.equal(same.meters, 80);
+  it("walks from the alight stop to the board stop, over the real gap and in time for the ride", () => {
+    const { atlas, timetable } = loadCity("montreal");
+    // An STL bus into the STM métro: two agencies, so the change is between two stops.
+    const clock = jointDaytimeClock([FEED.montreal, "montreal/STL"]);
+    const from = placeFromStop(firstStopHit(atlas, "Carrefour Laval"));
+    const to = placeFromStop(firstStopHit(atlas, "McGill"));
+    const trips = planTrip(atlas, timetable, from, to, minutesOfDay(clock), activeServiceIndexes(atlas, clock));
+    let between = 0;
+    for (const { legs } of trips) {
+      for (const [i, ride] of legs.entries()) {
+        const next = legs.slice(i + 1).find((leg) => leg.kind === "transit");
+        if (ride.kind !== "transit" || next?.kind !== "transit") continue;
+        const gap = legs[i + 1];
+        assert.equal(gap.kind, "walk", "two rides are joined by a walk, even one of no distance");
+        if (gap.kind !== "walk") continue;
+        assert.equal(gap.from.stopId, ride.to.stopId);
+        assert.equal(gap.to.stopId, next.from.stopId);
+        assert.ok(gap.minutes >= 2);
+        assert.ok(next.depart >= ride.arrive + gap.minutes, "the next ride leaves after the rider is there");
+        assert.equal(gap.meters, Math.round(haversineMeters(ride.to, next.from)));
+        if (gap.from.stopId !== gap.to.stopId) between += 1;
+      }
+    }
+    assert.ok(between > 0, "no trip here changes from one stop to another, so nothing was measured");
   });
 });
 
@@ -1346,7 +1344,7 @@ describe("GTFS-RT overlay", () => {
     assert.match(src, /function mergeStopsWithDetours/);
     assert.match(src, /tempStops/);
     assert.match(src, /temporaire/);
-    assert.match(src, /applyDetour/);
+    assert.match(src, /isClosed: closedStops\(\)/);
   });
 });
 

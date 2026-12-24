@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
 import { escapeHtml } from "./escape";
-import { planTrip } from "./planner";
+import { planTrip } from "./schedule-testkit";
 import { cityForPoint, firstStopFromQuery, placeFromStop, searchAtlas } from "./search";
 import { parseClock24 } from "./time";
 import type { Atlas, Timetable } from "./atlas/types";
@@ -246,7 +246,7 @@ describe("overlay polish and escape", () => {
     assert.match(html, /air-quality-api\.open-meteo\.com/);
     assert.match(
       html,
-      /connect-src 'self' https:\/\/api\.stm\.info https:\/\/quebec\.publicbikesystem\.net https:\/\/gbfs\.velobixi\.com https:\/\/overpass-api\.de https:\/\/overpass\.kumi\.systems https:\/\/tiles\.openfreemap\.org https:\/\/api\.open-meteo\.com https:\/\/air-quality-api\.open-meteo\.com/,
+      /connect-src 'self' https:\/\/quebec\.publicbikesystem\.net https:\/\/gbfs\.velobixi\.com https:\/\/overpass-api\.de https:\/\/overpass\.kumi\.systems https:\/\/tiles\.openfreemap\.org https:\/\/api\.open-meteo\.com https:\/\/air-quality-api\.open-meteo\.com/,
     );
     const rail = Number(html.match(/--rail:\s*([\d.]+)rem/)?.[1]);
     assert.ok(Number.isFinite(rail) && rail > 0);

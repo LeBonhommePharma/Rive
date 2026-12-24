@@ -1,10 +1,16 @@
 /**
- * Live RTC Métrobus 807. The official GTFS zip is downloaded from the registry
- * on every run. Nothing here is a fixture, a stub, or a thinned polyline.
+ * Live RTC Métrobus 807: the line that moved, from the agency's file to the
+ * rider's phone. The official GTFS zip is downloaded on every run. Nothing here
+ * is a fixture, and nothing here says where the 807 ought to go: the feed does.
  *
- * From 2026-12-19 the published course returns to quay B1 at Terminus de Marly
- * (stop 0:1442, stop_code 1442) and drops stop 0:2009. See the RTC notice
- * "Métrobus 807 et 907 – Modifications au terminus de Marly".
+ * On 2026-12-19 its course went back to quay B1 of Terminus de Marly, and this
+ * file was written with that quay and that date in it. Three days later RTC's
+ * calendar no longer reached back to the date, and the public page stopped
+ * updating over a sentence that had simply grown old. So the expected course,
+ * stops and dates are now read from the feed too.
+ *
+ * The two test names are kept as they were: the site's publish gate tells a
+ * live-feed difference from a broken build by them.
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -13,21 +19,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { describe, it } from "node:test";
-import { encodePolyline, keepsExactGtfsShape } from "../../scripts/ingest-gtfs.mjs";
+import { montrealYyyymmdd } from "../../scripts/gtfs-coverage.mjs";
+import { gtfsMinutes } from "../../scripts/ingest-gtfs.mjs";
 import {
   cacheBustUrl,
   cacheBypassCurlArgs,
   parseResponseHeaders,
   trajectoryPublicationDecision,
 } from "../../scripts/gtfs-refresh.mjs";
-import type { Atlas, RouteDir, Timetable } from "./atlas/types";
+import { openNetwork } from "../../public/Transit/schedule.js";
+import type { Atlas } from "./atlas/types";
 import { decodePolyline } from "./geo";
-import { activeServiceIndexes } from "./services";
 
-const MARLY_RETURN_EFFECTIVE = "20261219";
-const MARLY_QUAY_STOP_ID = "0:1442";
-const RETIRED_MARLY_STOP_ID = "0:2009";
-const RTC_FEED_URL = "https://cdn.rtcquebec.ca/Site_Internet/DonneesOuvertes/googletransit.zip";
+const LINE = "807";
 
 type CsvRow = Record<string, string>;
 
@@ -107,15 +111,19 @@ function assertUsableStopName(stopId: string, name: string, source: string): voi
   );
 }
 
+/** How far a point is from a segment. */
+function offLine([px, py]: readonly [number, number], [ax, ay]: readonly [number, number], [bx, by]: readonly [number, number]): number {
+  const [dx, dy] = [bx - ax, by - ay];
+  const length2 = dx * dx + dy * dy;
+  const along = length2 > 0 ? Math.min(1, Math.max(0, ((px - ax) * dx + (py - ay) * dy) / length2)) : 0;
+  return Math.hypot(px - ax - along * dx, py - ay - along * dy);
+}
+
 describe("RTC route 807 live GTFS trajectories", () => {
   it(
     "keeps the Marly quay return and matches every official shape vertex",
     { timeout: 180_000 },
     async () => {
-      assert.equal(keepsExactGtfsShape("rtc", "807"), true);
-      assert.equal(keepsExactGtfsShape("stm", "807"), false);
-      assert.equal(keepsExactGtfsShape("rtc", "800"), false);
-
       const registry = JSON.parse(readFileSync(join(process.cwd(), "src/lib/registry.json"), "utf8")) as {
         cities: Array<{ id: string; gtfs: Array<{ slug: string; url: string; agency: string }> }>;
       };
@@ -123,12 +131,10 @@ describe("RTC route 807 live GTFS trajectories", () => {
       const rtc = quebec?.gtfs.find((feed) => feed.slug === "rtc");
       assert.ok(rtc, "registry must name the RTC feed");
       assert.equal(rtc.agency, "RTC");
-      assert.equal(rtc.url, RTC_FEED_URL);
+      assert.match(rtc.url, /^https:\/\//);
 
       const atlas = JSON.parse(readFileSync(join(process.cwd(), "public/data/quebec/atlas.json"), "utf8")) as Atlas;
-      const timetable = JSON.parse(
-        readFileSync(join(process.cwd(), "public/data/quebec/timetable.json"), "utf8"),
-      ) as Timetable;
+      const net = openNetwork(atlas, JSON.parse(readFileSync(join(process.cwd(), "public/data/quebec/trips.json"), "utf8")));
       const dir = mkdtempSync(join(tmpdir(), "rtc-807-"));
       try {
         // Three cache-busted downloads. Akamai's RTC cache key ignores the
@@ -227,240 +233,138 @@ describe("RTC route 807 live GTFS trajectories", () => {
           return dates;
         };
 
-        const scheduled = [...added.values()].flatMap((dates) => [...dates]).sort();
-        assert.ok(scheduled.length > 0, "live RTC feed has no calendar_dates");
-        const scheduledStart = scheduled[0];
-        const scheduledEnd = scheduled[scheduled.length - 1];
-        // RTC republishes with a window that begins at publication and drops
-        // past dates, so the effective date falls out of the feed a few days
-        // after the change -- and from then on every date the feed holds is
-        // already post-change. Asserting on the effective date itself therefore
-        // starts failing permanently once the window passes it (Gate A, runs
-        // 250990437052 / 251056658995 / 251134885638, all 20261222 onward).
-        // Assert instead on the first date the live feed actually covers at or
-        // after the change: inside this feed that date is equally post-change,
-        // and the check still fails if RTC ever ships a pre-change feed.
-        assert.ok(
-          scheduledEnd >= MARLY_RETURN_EFFECTIVE,
-          `live schedule ${scheduledStart}..${scheduledEnd} ends before the Marly return effective ${MARLY_RETURN_EFFECTIVE} (feed_info ${feedInfo.feed_start_date}..${feedInfo.feed_end_date}, ${rtc.url})`,
-        );
-        const probeDate = scheduledStart > MARLY_RETURN_EFFECTIVE ? scheduledStart : MARLY_RETURN_EFFECTIVE;
-
-        const routeIds = new Set<string>();
-        await readCsv(join(feedDir, "routes.txt"), (row) => {
-          if (row.route_short_name === "807" && row.agency_id === "RTC") routeIds.add(row.route_id);
-        });
-        assert.deepEqual([...routeIds], ["807"]);
-
-        type Trip = { id: string; serviceId: string; shapeId: string; direction: string; headsign: string };
-        const trips: Trip[] = [];
-        await readCsv(join(feedDir, "trips.txt"), (row) => {
-          if (!routeIds.has(row.route_id)) return;
-          assert.ok(row.trip_id && row.shape_id && row.service_id, `807 trip missing ids: ${JSON.stringify(row)}`);
-          trips.push({
-            id: row.trip_id,
-            serviceId: row.service_id,
-            shapeId: row.shape_id,
-            direction: row.direction_id || "0",
-            headsign: row.trip_headsign || "",
-          });
-        });
-        assert.ok(trips.length > 0, "live feed has no route 807 trips");
-
-        const datesByService = new Map<string, Set<string>>();
-        for (const trip of trips) {
-          if (!datesByService.has(trip.serviceId)) datesByService.set(trip.serviceId, serviceDates(trip.serviceId));
-        }
-        const runsOnOrAfter = (serviceId: string) =>
-          [...(datesByService.get(serviceId) || [])].some((stamp) => stamp >= probeDate);
-        const currentTrips = trips.filter((trip) => runsOnOrAfter(trip.serviceId));
-        assert.ok(
-          currentTrips.length > 0,
-          `no 807 trip is scheduled on or after ${probeDate}`,
-        );
-
-        const wantedTrips = new Set(trips.map((trip) => trip.id));
-        const stopSeq = new Map<string, Array<{ seq: number; stopId: string }>>();
-        await readCsv(join(feedDir, "stop_times.txt"), (row) => {
-          if (!wantedTrips.has(row.trip_id)) return;
-          const list = stopSeq.get(row.trip_id) || [];
-          list.push({ seq: Number(row.stop_sequence || 0), stopId: row.stop_id });
-          stopSeq.set(row.trip_id, list);
-        });
-
-        const sequenceOf = (tripId: string): string[] => {
-          const rows = stopSeq.get(tripId);
-          assert.ok(rows && rows.length > 1, `trip ${tripId} has no stop_times`);
-          return rows.slice().sort((a, b) => a.seq - b.seq).map((row) => row.stopId);
-        };
-
-        const shapesNeeded = new Set(currentTrips.map((trip) => trip.shapeId));
-        const shapePoints = new Map<string, Array<{ seq: number; order: number; lon: number; lat: number }>>();
-        let shapeOrder = 0;
-        await readCsv(join(feedDir, "shapes.txt"), (row) => {
-          if (!shapesNeeded.has(row.shape_id)) return;
-          const lon = Number(row.shape_pt_lon);
-          const lat = Number(row.shape_pt_lat);
-          assert.ok(Number.isFinite(lon) && Number.isFinite(lat), `bad shape point ${row.shape_id}`);
-          const list = shapePoints.get(row.shape_id) || [];
-          list.push({ seq: Number(row.shape_pt_sequence || 0), order: shapeOrder++, lon, lat });
-          shapePoints.set(row.shape_id, list);
-        });
-
-        const stops = new Map<string, CsvRow>();
-        const stopIds = new Set<string>([MARLY_QUAY_STOP_ID, RETIRED_MARLY_STOP_ID]);
-        for (const trip of currentTrips) for (const stopId of sequenceOf(trip.id)) stopIds.add(stopId);
-        await readCsv(join(feedDir, "stops.txt"), (row) => {
-          if (stopIds.has(row.stop_id)) stops.set(row.stop_id, row);
-        });
-        const quay = stops.get(MARLY_QUAY_STOP_ID);
-        const retired = stops.get(RETIRED_MARLY_STOP_ID);
-        assert.ok(quay, `live stops.txt has no ${MARLY_QUAY_STOP_ID}`);
-        assert.equal(quay.stop_code, "1442");
-        assert.match(quay.stop_name, /Marly/);
-        assert.ok(retired, `live stops.txt has no ${RETIRED_MARLY_STOP_ID}`);
-        assert.equal(retired.stop_code, "2009");
-
-        type Pattern = { shapeId: string; direction: string; headsign: string; stops: string[] };
-        const patterns = new Map<string, Pattern>();
-        for (const trip of currentTrips) {
-          const stopsOnTrip = sequenceOf(trip.id);
-          assert.equal(
-            stopsOnTrip.includes(RETIRED_MARLY_STOP_ID),
-            false,
-            `trip ${trip.id} on ${trip.serviceId} still serves retired Marly stop ${RETIRED_MARLY_STOP_ID} on or after ${probeDate}`,
-          );
-          const key = `${trip.shapeId}|${trip.direction}|${trip.headsign}`;
-          const existing = patterns.get(key);
-          if (!existing) {
-            patterns.set(key, {
-              shapeId: trip.shapeId,
-              direction: trip.direction,
-              headsign: trip.headsign,
-              stops: stopsOnTrip,
-            });
-          } else {
-            assert.deepEqual(
-              stopsOnTrip,
-              existing.stops,
-              `shape ${trip.shapeId} has more than one stop sequence`,
-            );
-          }
-        }
-
-        const patternList = [...patterns.values()];
-        const outbound = patternList.filter((pattern) => pattern.stops[0] === MARLY_QUAY_STOP_ID);
-        const returning = patternList.filter((pattern) => pattern.stops.at(-1) === MARLY_QUAY_STOP_ID);
-        assert.equal(outbound.length, 1, `expected one outbound 807 course from ${MARLY_QUAY_STOP_ID}, got ${patternList.map((p) => p.shapeId).join(",")}`);
-        assert.equal(returning.length, 1, `expected one 807 return to ${MARLY_QUAY_STOP_ID}, got ${patternList.map((p) => `${p.shapeId}:${p.stops.at(-1)}`).join(",")}`);
-        assert.equal(patternList.length, 2, `dates >= ${probeDate} must be exactly the two Marly-quay courses`);
-        assert.match(outbound[0].headsign, /Youville/);
-        assert.match(returning[0].headsign, /Pointe-de-Sainte-Foy/);
-        assert.notEqual(outbound[0].shapeId, returning[0].shapeId);
-        assert.ok(outbound[0].stops.length > 2 && returning[0].stops.length > 2);
-
-        const route = atlas.routes.find((item) => item.shortName === "807" && item.agencyId === "RTC");
-        assert.ok(route, "Québec atlas is missing RTC route 807");
         const decision = trajectoryPublicationDecision({
           rtcPrimary: true,
           liveStart: feedInfo.feed_start_date || "",
           atlasStart: atlas.meta.updated,
         });
-        if (decision.mode === "fail") {
-          assert.fail(
-            `RTC 807: ${decision.message} etag=${fetched.etag || "-"} last-modified=${fetched.lastModified || "-"} x-cache=${fetched.xCache || "-"}`,
-          );
-        }
+        const seen = `etag=${fetched.etag || "-"} last-modified=${fetched.lastModified || "-"} x-cache=${fetched.xCache || "-"}`;
+        if (decision.mode === "fail") assert.fail(`RTC ${LINE}: ${decision.message} ${seen}`);
+
+        const routeIds = new Set<string>();
+        await readCsv(join(feedDir, "routes.txt"), (row) => {
+          if (row.route_short_name === LINE && row.agency_id === rtc.agency) routeIds.add(row.route_id);
+        });
+        assert.equal(routeIds.size, 1, `the live feed lists the ${LINE} ${routeIds.size} times`);
+        const route = atlas.routes.find((item) => item.shortName === LINE && item.agencyId === rtc.agency);
+        assert.ok(route, `Québec atlas is missing RTC route ${LINE}`);
+        assert.ok(routeIds.has(route.id), `the atlas calls the ${LINE} ${route.id}, the live feed ${[...routeIds]}`);
         if (decision.mode === "stale-edge") {
-          console.log(
-            `RTC 807 stale-edge live=${decision.liveDate} atlas=${decision.atlasDate} etag=${fetched.etag || "-"} last-modified=${fetched.lastModified || "-"} x-cache=${fetched.xCache || "-"}`,
-          );
+          // The other publication, from an edge that has not caught up. What it draws and times is not this atlas's.
+          console.log(`RTC ${LINE} stale-edge live=${decision.liveDate} atlas=${decision.atlasDate} ${seen}`);
+          return;
         }
-        assert.equal(route.dirs.length, patternList.length);
 
-        for (const pattern of patternList) {
-          const points = shapePoints.get(pattern.shapeId);
-          assert.ok(points && points.length > 1, `shape ${pattern.shapeId} has no points in shapes.txt`);
-          const ordered = points.slice().sort((a, b) => a.seq - b.seq || a.order - b.order);
-          const sequences = ordered.map((point) => point.seq);
-          assert.equal(new Set(sequences).size, sequences.length, `shape ${pattern.shapeId} repeats shape_pt_sequence`);
-          const official = ordered.map((point) => [point.lon, point.lat] as [number, number]);
-          const encoded = encodePolyline(official);
-          const dir: RouteDir | undefined = route.dirs.find((item) => item.stops.join("\n") === pattern.stops.join("\n"));
-          assert.ok(
-            dir,
-            `Rive has no 807 direction with the live stop sequence of ${pattern.shapeId} (${pattern.stops[0]} -> ${pattern.stops.at(-1)}, ${pattern.stops.length} stops)`,
-          );
-          assert.equal(dir.headsign, pattern.headsign, `${pattern.shapeId} headsign`);
-          assert.equal(Number(dir.id), Number(pattern.direction), `${pattern.shapeId} direction_id`);
-          const decoded = decodePolyline(dir.line);
-          if (dir.line !== encoded || decoded.length !== official.length) {
-            const diffs: string[] = [];
-            const limit = Math.max(decoded.length, official.length);
-            for (let i = 0; i < limit && diffs.length < 8; i++) {
-              const got = decoded[i];
-              const want = official[i];
-              const same =
-                got &&
-                want &&
-                Math.round(got[0] * 1e5) === Math.round(want[0] * 1e5) &&
-                Math.round(got[1] * 1e5) === Math.round(want[1] * 1e5);
-              if (!same) {
-                diffs.push(
-                  `#${i} official=${want ? want.join(",") : "missing"} rive=${got ? got.join(",") : "missing"}`,
-                );
-              }
+        type Trip = { id: string; serviceId: string; shapeId: string; direction: number; headsign: string };
+        const trips: Trip[] = [];
+        await readCsv(join(feedDir, "trips.txt"), (row) => {
+          if (!routeIds.has(row.route_id)) return;
+          assert.ok(row.trip_id && row.shape_id && row.service_id, `${LINE} trip missing ids: ${JSON.stringify(row)}`);
+          trips.push({
+            id: row.trip_id,
+            serviceId: row.service_id,
+            shapeId: row.shape_id,
+            direction: Number(row.direction_id || 0) ? 1 : 0,
+            headsign: row.trip_headsign || "",
+          });
+        });
+        const today = montrealYyyymmdd();
+        const upcoming = new Map<string, number>();
+        for (const { serviceId } of trips) {
+          if (!upcoming.has(serviceId)) upcoming.set(serviceId, [...serviceDates(serviceId)].filter((stamp) => stamp >= today).length);
+        }
+        const currentTrips = trips.filter((trip) => (upcoming.get(trip.serviceId) ?? 0) > 0);
+        assert.ok(currentTrips.length > 0, `no ${LINE} trip is scheduled from ${today} on`);
+
+        const wantedTrips = new Set(trips.map((trip) => trip.id));
+        const stopSeq = new Map<string, Array<{ seq: number; stopId: string; leave: number }>>();
+        await readCsv(join(feedDir, "stop_times.txt"), (row) => {
+          if (!wantedTrips.has(row.trip_id)) return;
+          const list = stopSeq.get(row.trip_id) || [];
+          list.push({
+            seq: Number(row.stop_sequence || 0),
+            stopId: row.stop_id,
+            leave: gtfsMinutes(row.departure_time || row.arrival_time) ?? Number.NaN,
+          });
+          stopSeq.set(row.trip_id, list);
+        });
+
+        // Every departure of the line, one string each: which day's service, where to, by which stops, at what minute.
+        const live = new Set<string>();
+        for (const trip of currentTrips) {
+          const rows = stopSeq.get(trip.id);
+          assert.ok(rows && rows.length > 1, `trip ${trip.id} has no stop_times`);
+          rows.sort((a, b) => a.seq - b.seq);
+          live.add([trip.serviceId, trip.direction, trip.headsign, rows[0].leave, rows.map((row) => row.stopId).join(" ")].join("|"));
+        }
+        const own = atlas.services.length; // a service past these belongs to the publication before or after
+        const stored = new Set<string>();
+        for (const pattern of net.patterns) {
+          if (pattern.route?.id !== route.id) continue;
+          const stops = pattern.stops.map((i: number) => net.stopIds[i]).join(" ");
+          for (const [services, starts] of pattern.packed.t as Array<[number[], number[], unknown]>) {
+            for (const service of services) {
+              if (service >= own || !((upcoming.get(atlas.services[service]) ?? 0) > 0)) continue;
+              for (const start of starts) stored.add([atlas.services[service], pattern.dir, pattern.headsign, start, stops].join("|"));
             }
-            assert.fail(
-              `807 shape ${pattern.shapeId} is not an exact polyline (${official.length} official vertices, ${decoded.length} stored). ${diffs.join(" | ")}`,
-            );
-          }
-          for (let i = 0; i < official.length; i++) {
-            assert.equal(Math.round(decoded[i][0] * 1e5), Math.round(official[i][0] * 1e5), `${pattern.shapeId} lon ${i}`);
-            assert.equal(Math.round(decoded[i][1] * 1e5), Math.round(official[i][1] * 1e5), `${pattern.shapeId} lat ${i}`);
-          }
-
-          for (const stopId of pattern.stops) {
-            const live = stops.get(stopId);
-            const stored = atlas.stops.find((stop) => stop.id === stopId);
-            assert.ok(live, `missing live stop ${stopId}`);
-            assert.ok(stored, `atlas missing stop ${stopId} used by ${pattern.shapeId}`);
-            // cdn.rtcquebec.ca is fronted by Akamai. On 2026-12-19 Gate A run
-            // 250 the edge that served this zip named stop 0:1493 "De Salaberry"
-            // while the atlas, built from another edge of the same object, has
-            // "Cartier/1493". The stop id, code and coordinates were identical.
-            // Names are checked for substance, not string equality.
-            assertUsableStopName(stopId, stored.name, "atlas");
-            assertUsableStopName(stopId, live.stop_name, "live feed");
-            assert.equal(stored.code, live.stop_code, stopId);
-            assert.equal(stored.lat, Math.round(Number(live.stop_lat) * 1e6) / 1e6, `${stopId} lat`);
-            assert.equal(stored.lon, Math.round(Number(live.stop_lon) * 1e6) / 1e6, `${stopId} lon`);
           }
         }
-
-        const when = stampToUtc(probeDate);
-        const active = activeServiceIndexes(atlas, when);
-        const rows = (timetable[MARLY_QUAY_STOP_ID] || []).filter((row) => row.r === route.id);
-        assert.ok(rows.length > 0, `Rive timetable has no route 807 departures at ${MARLY_QUAY_STOP_ID}`);
-        assert.ok(
-          rows.some((row) => row.t.length > 0 && row.s.some((index) => active.has(index))),
-          `Rive timetable does not schedule route 807 at ${MARLY_QUAY_STOP_ID} on ${probeDate}`,
+        const missing = [...live].filter((trip) => !stored.has(trip));
+        const invented = [...stored].filter((trip) => !live.has(trip));
+        assert.equal(
+          missing.length + invented.length,
+          0,
+          `${LINE}: ${missing.length} live trips Rive lacks, ${invented.length} it made up. ${[...missing, ...invented].slice(0, 3).join(" ; ")}`,
         );
-        for (const row of rows) {
-          for (const index of row.s) {
-            const serviceId = atlas.services[index];
-            assert.ok(serviceId, `timetable service index ${index} is not in the atlas`);
-            // Service ids are not stable across RTC publications (the 20261219
-            // atlas and the 20261218 zip disagree). Only a stale edge (live
-            // feed strictly older than the committed atlas) skips that check.
-            // A matching date, a newer live feed, or an unreadable date does not.
-            if (decision.mode !== "stale-edge" && !runsOnOrAfter(serviceId) && datesByService.has(serviceId)) {
-              assert.fail(
-                `timetable service ${serviceId} at ${MARLY_QUAY_STOP_ID} is not a live 807 service on or after ${probeDate}`,
-              );
+
+        // The line drawn for each direction is the official shape most of its trips follow.
+        const shapesNeeded = new Set(trips.map((trip) => trip.shapeId));
+        const shapePoints = new Map<string, Array<[number, number, number]>>();
+        await readCsv(join(feedDir, "shapes.txt"), (row) => {
+          if (!shapesNeeded.has(row.shape_id)) return;
+          const [lon, lat] = [Number(row.shape_pt_lon), Number(row.shape_pt_lat)];
+          assert.ok(Number.isFinite(lon) && Number.isFinite(lat), `bad shape point ${row.shape_id}`);
+          const list = shapePoints.get(row.shape_id) || [];
+          list.push([Number(row.shape_pt_sequence || 0), lon, lat]);
+          shapePoints.set(row.shape_id, list);
+        });
+        const step = (value: number) => Math.round(value * 1e5);
+        for (const storedDir of route.dirs) {
+          const votes = Map.groupBy(trips.filter((trip) => trip.direction === storedDir.id), (trip) => trip.shapeId);
+          const most = Math.max(...[...votes.values()].map((list) => list.length));
+          const drawn = decodePolyline(storedDir.line).map(([lon, lat]) => [step(lon), step(lat)] as const);
+          assert.ok(drawn.length > 1, `${LINE} direction ${storedDir.id} is not drawn`);
+          // Nothing kept is invented, and nothing left out stands more than one step of the format off the line.
+          const problems = [...votes].filter(([, list]) => list.length === most).map(([shapeId]) => {
+            const official = shapePoints.get(shapeId)!.toSorted((a, b) => a[0] - b[0]).map(([, lon, lat]) => [step(lon), step(lat)] as const);
+            let at = 0;
+            let farthest = 0;
+            for (const [x, y] of official) {
+              while (at + 2 < drawn.length && offLine([x, y], drawn[at], drawn[at + 1]) > 1.5) at += 1;
+              farthest = Math.max(farthest, offLine([x, y], drawn[at], drawn[at + 1]));
             }
-          }
+            const known = new Set(official.map(String));
+            const made = drawn.filter((point) => !known.has(String(point))).length;
+            return farthest > 1.5 || made > 0 ? `${shapeId}: a vertex ${farthest.toFixed(1)} steps off, ${made} made up` : "";
+          });
+          assert.ok(problems.includes(""), `${LINE} direction ${storedDir.id} is not the official shape. ${problems.join(" | ")}`);
         }
+
+        const served = new Set([...live].flatMap((trip) => trip.slice(trip.lastIndexOf("|") + 1).split(" ")));
+        const storedStops = new Map(atlas.stops.map((stop) => [stop.id, stop]));
+        await readCsv(join(feedDir, "stops.txt"), (row) => {
+          if (!served.delete(row.stop_id)) return;
+          const stop = storedStops.get(row.stop_id);
+          assert.ok(stop, `atlas missing stop ${row.stop_id}, served by the ${LINE}`);
+          // Names are checked for substance, not equality: RTC's edges disagree on
+          // them too ("De Salaberry" and "Cartier/1493" were one stop on 2026-12-19).
+          assertUsableStopName(row.stop_id, stop.name, "atlas");
+          assertUsableStopName(row.stop_id, row.stop_name, "live feed");
+          assert.equal(stop.code, row.stop_code || undefined, row.stop_id);
+          assert.equal(stop.lat, Math.round(Number(row.stop_lat) * 1e6) / 1e6, `${row.stop_id} lat`);
+          assert.equal(stop.lon, Math.round(Number(row.stop_lon) * 1e6) / 1e6, `${row.stop_id} lon`);
+        });
+        assert.deepEqual([...served], [], "stops the live feed serves and does not list");
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

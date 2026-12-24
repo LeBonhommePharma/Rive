@@ -2,10 +2,11 @@ import { readFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Poi } from "../poi";
-import type { Atlas, CityId, Timetable } from "./types";
+import { openNetwork, type Network } from "../../../public/Transit/schedule.js";
+import type { Atlas, CityId } from "./types";
 
 const atlasCache = new Map<CityId, Atlas>();
-const timeCache = new Map<CityId, Timetable>();
+const networkCache = new Map<CityId, Network>();
 const poiCache = new Map<CityId, Poi[]>();
 const cityIndex = (() => {
   try {
@@ -37,13 +38,14 @@ export async function loadAtlas(city: CityId): Promise<Atlas> {
   return atlas;
 }
 
-export async function loadTimetable(city: CityId): Promise<Timetable> {
-  const hit = timeCache.get(city);
+/** The city's atlas together with every trip it runs. */
+export async function loadNetwork(city: CityId): Promise<Network> {
+  const hit = networkCache.get(city);
   if (hit) return hit;
-  const raw = await readFile(dataPath(city, "timetable.json"), "utf8");
-  const table = JSON.parse(raw) as Timetable;
-  timeCache.set(city, table);
-  return table;
+  const [atlas, raw] = await Promise.all([loadAtlas(city), readFile(dataPath(city, "trips.json"), "utf8")]);
+  const net = openNetwork(atlas, JSON.parse(raw));
+  networkCache.set(city, net);
+  return net;
 }
 
 export async function loadPois(city: CityId): Promise<Poi[]> {

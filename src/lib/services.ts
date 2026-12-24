@@ -5,6 +5,15 @@ const MS_DAY = 86_400_000;
 /** 17:00 UTC is inside the civil day in Montréal year-round (noon EST, 13:00 EDT). */
 const MIDDAY_UTC_MS = 17 * 3_600_000;
 
+/*
+ * calendar.txt and calendar_dates.txt, read straight off the atlas.
+ *
+ * Riders and the API do not come through here: the ingest works out each
+ * service's days once and ships them in trips.json (public/Transit/schedule.js
+ * reads them). This second reading of the same two files is what the tests hold
+ * that answer against, and what src/lib/clock.ts picks its test days from.
+ */
+
 /** Only the calendar half of the atlas is read, so a calendar-only slice is enough. */
 export function activeServiceIndexes(
   atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
@@ -30,10 +39,6 @@ export function activeServiceIndexes(
     if (row.type === 2) active.delete(idx);
   }
 
-  const daily = `${stamp}daily`;
-  const dailyIdx = byName.get(daily);
-  if (dailyIdx != null) active.add(dailyIdx);
-
   return active;
 }
 
@@ -53,23 +58,6 @@ function serviceIndexesDaysAway(
 }
 
 /**
- * GTFS encodes service after midnight as 24:00+ on the PREVIOUS service date
- * (reference/#stop_timestxt). A board read at 00:15 therefore has to consult
- * yesterday's calendar as well as today's, or every trip the agency published
- * as 24:xx-30:xx is invisible exactly when a rider most needs it.
- *
- * The step back is taken on the civil date, not by subtracting 24 h of
- * milliseconds: in the hour after a spring-forward that subtraction lands two
- * civil days back.
- */
-export function previousServiceIndexes(
-  atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
-  date: Date,
-): Set<number> {
-  return serviceIndexesDaysAway(atlas, date, -1);
-}
-
-/**
  * Tomorrow's calendar, for the "first departure tomorrow" a board falls back to
  * once a line has run out for the day. Tomorrow is not always a copy of today:
  * on the evening of 24 December the next service day in Sherbrooke and
@@ -81,21 +69,4 @@ export function followingServiceIndexes(
   date: Date,
 ): Set<number> {
   return serviceIndexesDaysAway(atlas, date, 1);
-}
-
-/**
- * Days until the atlas next runs anything: 0 for today, null for nothing within
- * `limit` days. An empty day is not an expired feed. Sherbrooke and
- * Trois-Rivières publish 25 December and 1 January with no service at all, and
- * Trois-Rivières adds 2 January.
- */
-export function daysUntilService(
-  atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
-  date: Date,
-  limit = 3,
-): number | null {
-  for (let days = 0; days <= limit; days += 1) {
-    if (serviceIndexesDaysAway(atlas, date, days).size > 0) return days;
-  }
-  return null;
 }

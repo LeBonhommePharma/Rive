@@ -9,7 +9,7 @@ import type { Atlas, Timetable } from "./atlas/types";
 import { daytimeClock, jointDaytimeClock } from "./clock";
 import { itineraryHasTransfer, itinerarySteps, transitLegsOf } from "./itinerary-display";
 import { nearbyBoard } from "./lines";
-import { departuresAtStop, planTrip } from "./planner";
+import { clockAt, departuresAtStop, networkOf, planTrip } from "./schedule-testkit";
 import { firstStopFromQuery, placeFromStop, supportedCityCenters } from "./search";
 import { activeServiceIndexes } from "./services";
 import { minutesOfDay } from "./time";
@@ -157,7 +157,7 @@ describe("pan-to-city viewport hints", () => {
     assert.match(src, /paintPanCityHint/);
     assert.match(src, /schedulePanCityHint/);
     assert.match(src, /viewportCityHint/);
-    assert.match(src, /transferSearch/);
+    assert.match(src, /findJourneys\(state\.net/);
     assert.match(src, />Aller</);
     assert.match(src, /panCityTick/);
     const kitSrc = readFileSync(join(process.cwd(), "public", "Transit", "rive-kit.js"), "utf8");
@@ -224,11 +224,9 @@ describe("nearby and cities HTTP", () => {
     assert.ok((m.body.due as unknown[]).length > 0);
     const clock = daytimeClock("quebec/RTC");
     const board = nearbyBoard(
-      quebec.atlas,
-      quebec.timetable,
+      networkOf(quebec.atlas, quebec.timetable),
       { lon: youville.lon, lat: youville.lat },
-      minutesOfDay(clock),
-      activeServiceIndexes(quebec.atlas, clock),
+      clockAt(minutesOfDay(clock), activeServiceIndexes(quebec.atlas, clock)),
     );
     assert.ok(board.stop);
     assert.ok(board.lines.length > 0);

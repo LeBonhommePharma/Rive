@@ -8,12 +8,12 @@ import { bikeMinutes } from "./bikeshare";
 import { overpassAccessQuery, parseOverpassWays } from "./buildings";
 import { daytimeClock } from "./clock";
 import { haversineMeters, roadMinutes, walkMinutes } from "./geo";
-import { planTrip } from "./planner";
+import { planTrajectories, planTrip } from "./schedule-testkit";
 import { placeFromStop, searchAtlas } from "./search";
 import { activeServiceIndexes } from "./services";
 import { minutesOfDay } from "./time";
 import { TRIP_ROAD_FILTER, TRIP_ROAD_PAINT, TRIP_TRANSIT_FILTER, TRIP_WALK_FILTER, itineraryCollection } from "./map-legs";
-import { MIX_FAMILIES, mixFamily, mixLabel, navStepLabel, planTrajectories, transitMixName, tripStrokeStyle } from "./trajectory";
+import { MIX_FAMILIES, mixFamily, mixLabel, navStepLabel, transitMixName, tripStrokeStyle } from "./trajectory";
 
 function loadCity(city: string): { atlas: Atlas; timetable: Timetable } {
   const root = join(process.cwd(), "public", "data", city);

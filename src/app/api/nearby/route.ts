@@ -1,8 +1,8 @@
-import { isCityId, loadAtlas, loadTimetable } from "@/lib/atlas/store";
+import { clockOn } from "../../../../public/Transit/schedule.js";
+import { isCityId, loadNetwork } from "@/lib/atlas/store";
 import { allowRateLimit, isFiniteCoordinate, parseClock, requestRateLimitKey } from "@/lib/http";
 import { nearbyBoard } from "@/lib/lines";
-import { activeServiceIndexes, followingServiceIndexes, previousServiceIndexes } from "@/lib/services";
-import { minutesOfDay, montrealNow } from "@/lib/time";
+import { montrealNow } from "@/lib/time";
 
 export const runtime = "nodejs";
 
@@ -36,23 +36,13 @@ export async function GET(request: Request) {
   if (!at) {
     return Response.json({ error: "Horloge invalide." }, { status: 400 });
   }
-  const [atlas, timetable] = await Promise.all([loadAtlas(city), loadTimetable(city)]);
-  const now = minutesOfDay(at);
-  const board = nearbyBoard(
-    atlas,
-    timetable,
-    { lon, lat },
-    now,
-    activeServiceIndexes(atlas, at),
-    dest,
-    undefined,
-    previousServiceIndexes(atlas, at),
-    followingServiceIndexes(atlas, at),
-  );
+  const net = await loadNetwork(city);
+  const clock = clockOn(net, at);
+  const board = nearbyBoard(net, { lon, lat }, clock, dest);
   return Response.json({
     city,
     at: at.toISOString(),
-    now,
+    now: clock.now,
     here: { lon, lat },
     stop: board.stop,
     lines: board.lines,

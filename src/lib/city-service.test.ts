@@ -4,13 +4,15 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import type { Atlas } from "./atlas/types";
-import { daysUntilService } from "./services";
 import {
   assertCoverageIncludesToday,
   coverageEndYyyymmdd,
+  coveredThrough,
   endingFeeds,
   montrealYyyymmdd,
+  publicationInForce,
 } from "../../scripts/gtfs-coverage.mjs";
+import { daysUntilService, networkOf } from "./schedule-testkit";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -61,12 +63,30 @@ describe("feeds about to run out", () => {
     ]);
   });
 
-  it("is quiet once the next publication is registered, and loud again when that one ends", () => {
-    const registered = rows.map((row) => (row.feed === "stm" ? row : { ...row, successorFrom: "20270104" }));
-    assert.deepEqual(endingFeeds(registered, today), []);
-    assert.deepEqual(endingFeeds([{ city: "montreal", feed: "rtl", coverageEnd: "20270404" }], "20270406"), [
+  it("counts a next publication for exactly the days it covers", () => {
+    const autumn = { start: "20260824", end: "20270103" };
+    const winter = { start: "20270104", end: "20270404" };
+    const late = { start: "20270111", end: "20270404" };
+    const warn = (publications: Array<{ start: string; end: string }>, day: string) => {
+      const { end, resumes } = coveredThrough(publications, day);
+      return endingFeeds([{ city: "montreal", feed: "rtl", coverageEnd: end, resumes }], day);
+    };
+    assert.deepEqual(warn([autumn, winter], today), [], "the winter file takes over the next morning");
+    assert.deepEqual(warn([autumn, late], today), [
+      { city: "montreal", feed: "rtl", coverageEnd: "20270103", daysLeft: 11, resumes: "20270111" },
+    ], "a week without buses is still a week without buses");
+    assert.deepEqual(warn([autumn, winter], "20270406"), [
       { city: "montreal", feed: "rtl", coverageEnd: "20270404", daysLeft: -2 },
-    ]);
+    ], "and it is loud again when that one ends");
+  });
+
+  it("takes the publication in force from the files' own dates", () => {
+    const [autumn, winter] = [{ start: "20260824", end: "20270110" }, { start: "20270104", end: "20270404" }];
+    const on = (day: string) => publicationInForce([winter, autumn], day);
+    assert.equal(on("20270103"), autumn);
+    assert.equal(on("20270104"), winter, "from its first day, though the old file runs on");
+    assert.equal(on("20260101"), autumn, "before either, the first to come");
+    assert.equal(publicationInForce([], "20270104"), undefined);
   });
 });
 
@@ -79,7 +99,7 @@ describe("shipped city service for now", () => {
     it(`${city} runs service today or within three days`, () => {
       const atlas = JSON.parse(readFileSync(join(root, "public", "data", city, "atlas.json"), "utf8")) as Atlas;
       assert.notEqual(
-        daysUntilService(atlas, now),
+        daysUntilService(networkOf(atlas, {}), now),
         null,
         `${city} has no service from ${now.toISOString()} on (coverage end ${coverageEndYyyymmdd(atlas)})`,
       );

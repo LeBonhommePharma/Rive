@@ -3,12 +3,11 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Atlas, Timetable } from "./atlas/types";
+import { clockOn, openNetwork, type Network } from "../../public/Transit/schedule.js";
 import { formatShownLine, shownConditions } from "./conditions";
 import { firstStopFromQuery } from "./search";
 import { departuresAtStop } from "./planner";
-import { activeServiceIndexes, followingServiceIndexes, previousServiceIndexes } from "./services";
-import { formatClock, minutesOfDay } from "./time";
+import { formatClock } from "./time";
 
 function dataRoot(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "..", "public", "data");
@@ -31,14 +30,13 @@ function knownCities(): Set<string> {
 
 const CITIES = knownCities();
 
-function loadCity(city: string): { atlas: Atlas; timetable: Timetable } | null {
+function loadCity(city: string): Network | null {
   if (!CITIES.has(city)) return null;
   try {
-    const root = join(dataRoot(), city);
-    return {
-      atlas: JSON.parse(readFileSync(join(root, "atlas.json"), "utf8")) as Atlas,
-      timetable: JSON.parse(readFileSync(join(root, "timetable.json"), "utf8")) as Timetable,
-    };
+    const [atlas, trips] = ["atlas", "trips"].map((name) =>
+      JSON.parse(readFileSync(join(dataRoot(), city, `${name}.json`), "utf8")),
+    );
+    return openNetwork(atlas, trips);
   } catch {
     return null;
   }
@@ -76,17 +74,7 @@ export function renderTransitSnapshot(opts: {
     return lines.join("\n");
   }
   const now = opts.now instanceof Date && Number.isFinite(opts.now.getTime()) ? opts.now : new Date();
-  const at = minutesOfDay(now);
-  const rows = departuresAtStop(
-    pack.atlas,
-    pack.timetable,
-    stop,
-    at,
-    activeServiceIndexes(pack.atlas, now),
-    6,
-    previousServiceIndexes(pack.atlas, now),
-    followingServiceIndexes(pack.atlas, now),
-  );
+  const rows = departuresAtStop(pack, stop, clockOn(pack, now)).slice(0, 6);
   lines.push(stop.name);
   if (!rows.length) {
     lines.push("Aucun passage restant.");

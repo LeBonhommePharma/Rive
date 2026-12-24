@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Atlas, Place, Timetable } from "./atlas/types";
-import { planTrip } from "./planner";
+import { planTrip } from "./schedule-testkit";
 
 /*
  * Regression for the boarding minute on a walk-then-ride itinerary.

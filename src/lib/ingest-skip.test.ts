@@ -11,7 +11,7 @@ import {
 import { regionsFromCatalog } from "../../scripts/gtfs-catalog.mjs";
 import { coverageEndYyyymmdd } from "../../scripts/gtfs-coverage.mjs";
 import type { Atlas, AtlasStop, Timetable } from "./atlas/types";
-import { departuresAtStop } from "./planner";
+import { departuresAtStop } from "./schedule-testkit";
 import { firstStopFromQuery } from "./search";
 import { activeServiceIndexes } from "./services";
 import { minutesOfDay } from "./time";

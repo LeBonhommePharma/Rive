@@ -10,8 +10,12 @@
  *   fallback — the fetch failed, so the last good archive was used instead.
  *              The atlas is valid but may be out of date, and says so.
  *   failed   — the fetch failed and there was no last good archive.
+ *   retired  — a season's file that has been followed by the next one, and could
+ *              not be fetched any more. Nobody needs it. Not a failure.
  *   stale-edge — the live CDN publication is strictly older than the atlas
- *              already committed. Nothing is rewritten. This is not a failure:
+ *              already committed. The atlas is not taken back to it: the
+ *              archive it was built from is used again, or, without that
+ *              archive, the city is not rewritten. This is not a failure:
  *              the run stays green and index.json `refreshFailures` is not
  *              touched. The skip is recorded on the refresh report (`staleEdges`)
  *              and in the job log.
@@ -457,7 +461,10 @@ export function settleRefreshRun(report) {
 /** One line for a feed from `endingFeeds` (scripts/gtfs-coverage.mjs). */
 export function describeEndingFeed(row) {
   const when = row.daysLeft < 0 ? `ended on ${row.coverageEnd}` : `ends on ${row.coverageEnd} (${row.daysLeft} day(s) left)`;
-  return `${when} and no later publication is registered. Add the agency's next file as \`next\` in src/lib/registry.json.`;
+  const after = row.resumes
+    ? `the next one registered only starts on ${row.resumes}`
+    : "no later publication is registered";
+  return `${when} and ${after}. Add the agency's next file as \`next\` in src/lib/registry.json.`;
 }
 
 /** Markdown for $GITHUB_STEP_SUMMARY. */

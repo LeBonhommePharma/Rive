@@ -1,9 +1,9 @@
+import { clockOn } from "../../../../public/Transit/schedule.js";
 import { stationsFor } from "@/lib/bike-service";
-import { isCityId, loadAtlas, loadTimetable } from "@/lib/atlas/store";
+import { isCityId, loadNetwork } from "@/lib/atlas/store";
 import { allowRateLimit, isPlace, parseClock, readJsonBody, requestRateLimitKey } from "@/lib/http";
 import { planTrip } from "@/lib/planner";
-import { activeServiceIndexes, followingServiceIndexes, previousServiceIndexes } from "@/lib/services";
-import { minutesOfDay, montrealNow } from "@/lib/time";
+import { montrealNow } from "@/lib/time";
 import { planTrajectories } from "@/lib/trajectory";
 
 export const runtime = "nodejs";
@@ -29,27 +29,10 @@ export async function POST(request: Request) {
   if (!at) {
     return Response.json({ error: "Horloge invalide." }, { status: 400 });
   }
-  const [atlas, timetable, bikes] = await Promise.all([
-    loadAtlas(body.city),
-    loadTimetable(body.city),
-    stationsFor(body.city).catch(() => []),
-  ]);
-  const now = minutesOfDay(at);
-  const active = activeServiceIndexes(atlas, at);
-  const carriedOver = previousServiceIndexes(atlas, at);
-  const following = followingServiceIndexes(atlas, at);
-  const itineraries = planTrip(atlas, timetable, body.from, body.to, now, active, bikes, carriedOver, following);
-  const options = planTrajectories(
-    atlas,
-    timetable,
-    body.from,
-    body.to,
-    now,
-    active,
-    bikes,
-    carriedOver,
-    following,
-  );
+  const [net, bikes] = await Promise.all([loadNetwork(body.city), stationsFor(body.city).catch(() => [])]);
+  const clock = clockOn(net, at);
+  const itineraries = planTrip(net, body.from, body.to, clock, bikes);
+  const options = planTrajectories(net, body.from, body.to, clock, bikes);
   return Response.json({
     city: body.city,
     at: at.toISOString(),
