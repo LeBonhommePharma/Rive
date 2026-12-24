@@ -129,6 +129,14 @@ describe("the ingest", () => {
     assert.deepEqual(board(net, TODAY + 2), [9 * 60]);
   });
 
+  it("writes the index to the letter as the refresh workflow puts it back when nothing changed", () => {
+    const city = home(URLS.slice(0, 1));
+    city.receive(URLS[0], feed({ from: TODAY - 30, until: TODAY + 30, times: ["08"] }));
+    assert.equal(city.ingest().status, 0);
+    const index = city.text("../index.json");
+    assert.equal(index, `${JSON.stringify(JSON.parse(index), null, 2)}\n`, "one byte apart is a commit, and a publish, for nothing");
+  });
+
   it("refuses a file without a bus in it, and leaves what riders have alone", () => {
     const city = home(URLS.slice(0, 1));
     city.receive(URLS[0], feed({ from: TODAY - 30, until: TODAY + 30, times: ["08"] }));
