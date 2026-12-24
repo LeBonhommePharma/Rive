@@ -34,11 +34,14 @@ export type LineDue = {
 /** What a rider calls a line. An agency may file each variant, and each season, under an id of its own. */
 const lineOf = (route: Pick<AtlasRoute, "agencyId" | "shortName">) => `${route.agencyId}|${route.shortName}`;
 
+/** How far away a line's stop may be for the line to be offered, and so for its departures to be shown. */
+const LINE_REACH_M = 1200;
+
 export function nearbyLines(
   atlas: Atlas,
   here: { lon: number; lat: number },
   dest?: { lon: number; lat: number } | null,
-  radiusM = 1200,
+  radiusM = LINE_REACH_M,
   detours: Detour[] = [],
 ): NearbyLine[] {
   if (!isFinitePoint(here)) return [];
@@ -112,8 +115,7 @@ export function nextDueOnLine(
     stop.routes.some((id) => id === routeId || lineOf(net.routes.get(id) ?? { agencyId: "", shortName: "" }) === line);
   const all: AtlasStop[] = net.atlas.stops;
   const stops = detours.length ? (mergeStopsWithDetours(all, detours) as AtlasStop[]) : all;
-  const rows = nearbyStops(stops, here, 700, 16)
-    .filter(serves)
+  const rows = nearbyStops(stops.filter(serves), here, LINE_REACH_M, 16)
     .flatMap((stop) =>
       departuresAtStop(net, stop, clock)
         .filter((row) => lineOf({ agencyId: row.agencyId ?? "", shortName: row.shortName }) === line)

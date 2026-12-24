@@ -175,7 +175,7 @@ export function gtfsMinutes(t) {
 }
 
 /** The same clock time in seconds. */
-function gtfsSeconds(t) {
+export function gtfsSeconds(t) {
   const parts = (t || "").split(":").map(Number);
   return parts.length === 3 && parts.every(Number.isFinite) ? parts[0] * 3600 + parts[1] * 60 + parts[2] : null;
 }

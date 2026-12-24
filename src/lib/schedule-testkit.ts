@@ -7,7 +7,7 @@
  * direction, at the direction's own hops.
  */
 import { readFileSync } from "node:fs";
-import { openNetwork, type Clock, type Network } from "../../public/Transit/schedule.js";
+import { civilTime, openNetwork, servicesOn, type Clock, type Network } from "../../public/Transit/schedule.js";
 import type { Atlas, AtlasStop, Place, Timetable } from "./atlas/types";
 import type { BikeStation } from "./bikeshare";
 import * as lines from "./lines";
@@ -47,6 +47,19 @@ function tripsOf(atlas: Atlas, timetable: Timetable) {
     }),
   );
   return { v: 1, build: atlas.meta?.build, from: "19700101", services: atlas.services.map((id) => [id, ""]), stops, patterns };
+}
+
+/**
+ * Days until anything runs, by what riders are sent: 0 for today, null for
+ * nothing within `limit` days. An empty day is not an expired feed. Sherbrooke
+ * and Trois-Rivières publish 25 December and 1 January with no service at all,
+ * and Trois-Rivières adds 2 January. The atlas would not do: once an agency has
+ * put next season's file up, it holds that one, and trips.json has the days before.
+ */
+export function daysUntilService(net: Network, date: Date, limit = 3): number | null {
+  const today = civilTime(date.getTime()).day;
+  for (let days = 0; days <= limit; days += 1) if (servicesOn(net, today + days).size > 0) return days;
+  return null;
 }
 
 const NONE = new Set<number>();

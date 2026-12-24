@@ -1287,10 +1287,6 @@ async function loadCityIndex() {
     );
     setServedCenters(state.cityCenters);
     renderCityChips(cities);
-    const requested = new URLSearchParams(location.search).get("city");
-    const resolved = resolveCityRequest(requested);
-    if (resolved.visit) switchCity(resolved.city, resolved.visit);
-    else if (requested && cities.some((item) => item.city === requested) && requested !== state.city) switchCity(requested);
   } catch {
     bindCityButtons();
   }
@@ -1314,11 +1310,18 @@ async function refreshFeeds(asked) {
     btn.setAttribute("aria-busy", String(busy));
     btn.setAttribute("aria-label", title);
   };
-  const city = asked || !state.atlas ? state.wantedCity || state.city : state.city;
+  // A city on its way comes with its newest schedule.
+  if (coming && !asked) return;
+  const wanted = state.wantedCity;
+  const city = asked || !state.atlas ? wanted || state.city : state.city;
   say(true, undefined, "…", atlasText("Lecture des flux officiels…", "Reading official feeds…"));
   feedsReadAt = Date.now();
   try {
     const meta = await fetchJsonLimited(new URL(`./data/${city}/meta.json?t=${Date.now()}`, import.meta.url), {}, 512 * 1024);
+    if (state.wantedCity !== wanted) {
+      say(false, undefined, atlasText("Actualiser", "Refresh"), "");
+      return;
+    }
     if (city !== state.city || !state.atlas || meta.build !== state.atlas.meta.build) await loadCity(city, "no-cache");
     else await Promise.allSettled([loadRealtime(), loadBikes()]);
     repaintTimes();
@@ -1338,8 +1341,9 @@ let minuteShown = 0;
 /** Everything on the page that names a time, said again for this minute. */
 function repaintTimes() {
   if (!state.net) return;
-  if (document.getElementById("board")?.hidden === false) paintBoard(state.stop);
+  if (state.stop && document.getElementById("board")?.hidden === false) paintBoard(state.stop);
   renderDue();
+  if (watched === "line") pulseFromSelectedLine();
   if (state.dest && !state.navigating) openPlan(state.dest, true);
   paintMapHud();
 }
@@ -1458,34 +1462,56 @@ function setPitch(value) {
   syncPitchButton();
 }
 
-let cityLoadRequest = 0;
-
-/** A city's two files are published together. If a cache still holds one of the last pair, ask for both afresh. */
-async function fetchNetwork(city, cache) {
+/**
+ * A city's two files are published together. If a cache still holds one of the
+ * last pair, ask for both under an address that no cache has seen.
+ */
+async function fetchNetwork(city, cache, unseen = "") {
   const base = new URL("./data/" + city + "/", import.meta.url);
-  const read = (name) => fetchJsonLimited(new URL(`${name}.json`, base), { cache }, 32 * 1024 * 1024);
+  const read = (name) => fetchJsonLimited(new URL(`${name}.json${unseen}`, base), { cache }, 32 * 1024 * 1024);
   const [atlas, trips] = await Promise.all([read("atlas"), read("trips")]);
   try {
     return openNetwork(atlas, trips);
   } catch (error) {
-    if (!(error instanceof MismatchedFiles) || cache === "reload") throw error;
-    return fetchNetwork(city, "reload");
+    if (!(error instanceof MismatchedFiles) || unseen) throw error;
+    return fetchNetwork(city, "reload", `?t=${Date.now()}`);
   }
 }
 
-async function loadCity(city, cache = "default") {
-  const request = ++cityLoadRequest;
+/** The city on its way, if one is. */
+let coming = null;
+
+/**
+ * Brings a city's schedule in and shows it. Whoever wants a city that is on its
+ * way already waits for the same one. False when the rider goes on to another
+ * city before it is here.
+ */
+function loadCity(city, cache = "default") {
   state.wantedCity = city;
+  if (coming?.city !== city) {
+    const load = { city, done: null };
+    coming = load;
+    load.done = bringCity(load, cache).finally(() => {
+      if (coming === load) coming = null;
+    });
+  }
+  return coming.done;
+}
+
+async function bringCity(load, cache) {
+  const { city } = load;
   let net;
   try {
     net = await fetchNetwork(city, cache);
   } catch (error) {
     // The rider has gone on to another city: that this one failed is no news.
-    if (request !== cityLoadRequest) return false;
+    if (coming !== load) return false;
     throw error;
   }
-  if (request !== cityLoadRequest) return false;
+  if (coming !== load) return false;
   const { atlas } = net;
+  const chosen = state.net?.routes.get(state.routeId);
+  const start = startPoint();
   const arriving = city !== state.city || !state.atlas;
   if (arriving) clearSelection();
   prepareAtlas(atlas);
@@ -1496,10 +1522,12 @@ async function loadCity(city, cache = "default") {
   lineCache.clear();
   if (!arriving) {
     // A newer publication of the same city. The rider stays where they were, if that still exists.
-    if (state.stop) state.stop = findStop(state.stop.id) || null;
-    if (state.dest) state.dest = findStop(state.dest.id) || state.dest;
-    if (!net.routes.has(state.routeId)) state.routeId = null;
+    const board = state.stop;
+    state.stop = stopAgain(board);
     if (!state.stop) document.getElementById("board").hidden = true;
+    state.dest = stopAgain(state.dest) ?? state.dest;
+    if (!net.routes.has(state.routeId)) state.routeId = (chosen && atlas.routes.find((route) => lineOf(route) === lineOf(chosen))?.id) ?? null;
+    if (start && start === board && !state.stop && !state.navigating) closeTrips();
   } else {
     state.buildings = [];
     buildingsAsker.forget();
@@ -1527,15 +1555,36 @@ async function loadCity(city, cache = "default") {
   paintPanCityHint();
   requestDraw();
   scheduleBuildings();
+  loadSurroundings(city);
+  return true;
+}
+
+/** What comes with a city beside its schedule, which waits for none of it. */
+async function loadSurroundings(city) {
   await Promise.allSettled([loadPois(), loadRealtime(), loadBikes()]);
-  if (request !== cityLoadRequest) return false;
+  if (city !== state.city) return;
   scheduleWeather();
   renderNearby();
   renderLines();
-  renderBikes();
-  if (state.routeId) renderDue();
+  repaintTimes();
   requestDraw();
-  return true;
+}
+
+/**
+ * A stop of the last publication in this one. STTR numbers its stops afresh each
+ * season; the code is what is printed on the pole.
+ */
+function stopAgain(stop) {
+  if (!stop) return null;
+  return findStop(stop.id) || state.atlas.stops.find((other) => stop.code && other.code === stop.code && other.agencyId === stop.agencyId) || null;
+}
+
+/** A trip whose starting point is gone is no trip any more. */
+function closeTrips() {
+  state.dest = null;
+  state.trips = [];
+  state.tripIndex = 0;
+  document.getElementById("trips").hidden = true;
 }
 
 function showLoadError(err) {
@@ -1655,6 +1704,7 @@ function renderLines() {
       state.routeId = btn.dataset.id;
       renderLines();
       renderDue();
+      if (!state.navigating) watched = "line";
       pulseFromSelectedLine();
     };
   });
@@ -1964,6 +2014,7 @@ function toolStatus(message, kind) {
   clearTimeout(toolStatusTimer);
   el.textContent = message;
   row.classList.remove("ok", "err");
+  if (!message) return row.classList.remove("show");
   if (kind) row.classList.add(kind);
   row.classList.add("show");
   toolStatusTimer = setTimeout(() => {
@@ -2319,6 +2370,10 @@ function renderTrips(quiet = false) {
   box.querySelectorAll(".trip-pick").forEach((btn) => {
     btn.onclick = () => {
       state.tripIndex = Number(btn.dataset.i);
+      if (watched === "trip") {
+        watched = "";
+        broadcastPulse(livePulseEnd());
+      }
       state.navigating = false;
       paintNav();
       renderTrips();
@@ -2383,6 +2438,7 @@ function startTrip(index) {
   state.navigating = true;
   const transit = (trip.legs || []).find((leg) => leg.kind === "transit" && leg.routeId);
   if (transit) state.routeId = transit.routeId;
+  watched = "trip";
   setSheetOpen(false);
   if (state.here?.source === "gps") {
     if (state.watchId == null) locate();
@@ -2395,6 +2451,7 @@ function startTrip(index) {
 
 function stopTrip() {
   state.navigating = false;
+  watched = "";
   paintNav();
   setSheetOpen(true);
   const trip = currentTrip();
@@ -2495,6 +2552,7 @@ function openStop(stop) {
   state.stop = stop;
   flyTo({ lon: stop.lon, lat: stop.lat, zoom: Math.max(state.camera.zoom, 14.2) });
   document.getElementById("board").hidden = false;
+  if (!state.navigating) watched = "board";
   paintBoard(stop);
   document.getElementById("hits").innerHTML = "";
   try {
@@ -2537,7 +2595,10 @@ function paintBoard(stop) {
   );
 }
 
-/** The first line of the board goes to the watch face, unless a trip under way is on it. Its link comes back. */
+/** What the watch face follows: the board that was opened, the line that was picked, or the trip under way. */
+let watched = "";
+
+/** A link to the board's first line on the watch face. The face itself shows it only while it follows the board. */
 function pulseFromBoard(stop, first, clock) {
   const command = livePulseFromTransit(
     {
@@ -2551,7 +2612,7 @@ function pulseFromBoard(stop, first, clock) {
     },
     new Date(),
   );
-  return state.navigating ? applyLivePulse(command, null).href : broadcastPulse(command).href;
+  return watched === "board" ? broadcastPulse(command).href : applyLivePulse(command, null).href;
 }
 
 /**
@@ -3887,6 +3948,8 @@ function switchCity(city, visit) {
     /* ignore */
   }
   if (visit && city === state.city && state.atlas) {
+    coming = null;
+    state.wantedCity = city;
     applyVisit(visit);
     return;
   }
@@ -3902,6 +3965,7 @@ function clearSelection() {
   state.tripIndex = 0;
   state.navigating = false;
   state.routeId = null;
+  watched = "";
   for (const [input, results] of [["q", "hits"], ["dest", "dest-hits"]]) {
     document.getElementById(input).value = "";
     document.getElementById(results).innerHTML = "";
@@ -3945,10 +4009,9 @@ loadCity(bootCity)
   .then((loaded) => {
     if (loaded === false) return;
     if (bootVisit) applyVisit(bootVisit);
-    if (bootStop && state.atlas) {
-      const hit = state.atlas.stops.find((s) => s.id === bootStop);
-      if (hit) openStop(hit);
-    }
+    // The rider may have opened another one while the schedule was on its way.
+    const linked = bootStop && !state.stop && (findStop(bootStop) || state.atlas.stops.find((stop) => stop.code === bootStop));
+    if (linked) openStop(linked);
     paintGeoAsk();
   })
   .catch(showLoadError);

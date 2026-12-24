@@ -106,6 +106,15 @@ describe("the ingest", () => {
     }
   });
 
+  it("believes one file only, the later one, when both start on the same day", () => {
+    const city = home(URLS);
+    city.receive(URLS[0], feed({ from: TODAY - 5, until: TODAY + 60, times: ["08", "10"] }));
+    city.receive(URLS[1], feed({ from: TODAY - 5, until: TODAY + 60, times: ["09"] }));
+    const run = city.ingest();
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(board(city.open(), TODAY), [9 * 60]);
+  });
+
   it("keeps tonight's buses when an agency puts tomorrow's file in the place of today's", () => {
     const city = home(URLS.slice(0, 1));
     city.receive(URLS[0], feed({ from: TODAY - 30, until: TODAY + 30, times: ["08", "25"] }));

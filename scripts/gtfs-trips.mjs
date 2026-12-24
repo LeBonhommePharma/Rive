@@ -336,10 +336,11 @@ export function packTrips(publications, atlas) {
 
   publications.forEach((publication, p) => {
     const starts = publication.start ? utcDay(publication.start) : -Infinity;
+    // Two files that start on the same day: the one the atlas shows is the one that counts.
     const rivals = publications
-      .filter((other, o) => o !== p && other.agency === publication.agency && other.start)
-      .map((other) => utcDay(other.start))
-      .filter((day) => day > starts);
+      .map((other, o) => ({ day: other.start ? utcDay(other.start) : -Infinity, agency: other.agency, first: o < p }))
+      .filter((other) => other.agency === publication.agency && (other.day > starts || (other.day === starts && other.first)))
+      .map((other) => other.day);
     const until = Math.min(Infinity, ...rivals);
     const alone = !publications.some((other, o) => o !== p && other.agency === publication.agency);
     const used = new Set(publication.patterns.flatMap((pattern) => [...pattern.services.keys()]));

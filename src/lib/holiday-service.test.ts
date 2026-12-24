@@ -30,9 +30,9 @@ import type { Atlas, AtlasStop } from "./atlas/types";
 import { boardAt, clockOn, dayNumber, instantOf, isServed, openNetwork, platformIds, servicesOn as fileServicesOn, type Network } from "../../public/Transit/schedule.js";
 import { packTrips, serviceDates, stampOf } from "../../scripts/gtfs-trips.mjs";
 import { departuresAtStop, planTrip } from "./planner";
+import { daysUntilService } from "./schedule-testkit";
 import {
   activeServiceIndexes,
-  daysUntilService,
   followingServiceIndexes,
 } from "./services";
 
@@ -99,10 +99,10 @@ describe("holiday calendars, in each way the agencies publish them", () => {
   }
 
   it("a day with no service is told apart from a feed that has run out", () => {
-    const atlas = STYLES["swap (STS, STL, RTL)"];
-    assert.equal(daysUntilService(atlas, noon("20261224")), 0);
-    assert.equal(daysUntilService(atlas, noon("20261225")), 3, "25 December waits for Monday the 28th");
-    assert.equal(daysUntilService(atlas, noon("20270215")), null, "past its window nothing is coming");
+    const net = oneLine(STYLES["swap (STS, STL, RTL)"]!);
+    assert.equal(daysUntilService(net, noon("20261224")), 0);
+    assert.equal(daysUntilService(net, noon("20261225")), 3, "25 December waits for Monday the 28th");
+    assert.equal(daysUntilService(net, noon("20270215")), null, "past its window nothing is coming");
   });
 });
 

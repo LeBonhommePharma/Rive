@@ -31,8 +31,8 @@ export function files(city: string, build: string, departures: string[], { end =
 
 export type Files = ReturnType<typeof files>;
 
-/** The page with `network` behind it: what each city's files hold now, or an error. Requests are counted. */
-export async function open(network: Record<string, Files | Error>, clock: string, day = DAY, query = "?city=quebec") {
+/** The page with `network` behind it: what each city's files hold now, or an error, or a wait for either. Requests are counted. */
+export async function open(network: Record<string, Files | Error | Promise<Files>>, clock: string, day = DAY, query = "?city=quebec") {
   const time = { now: instant(clock, day) };
   class PageDate extends Date {
     constructor(...args: [] | [number | string]) {
@@ -49,10 +49,11 @@ export async function open(network: Record<string, Files | Error>, clock: string
     document,
     location: { search: query, href: `https://rive.test/Transit/${query}` },
     Date: PageDate,
-    fetch: async (url: URL | string, init: { cache?: string } = {}) => {
+    fetch: async (url: URL | string) => {
       const [, city, name] = String(url).match(/\/data\/([^/]+)\/(\w+)\.json/) ?? [];
-      const here = network[city];
-      if (name === "atlas" || name === "trips" || name === "meta") asked.push(`${city}/${name}${init.cache === "reload" ? " afresh" : ""}`);
+      if (String(url).endsWith("/data/index.json")) return new Response(JSON.stringify({ cities: Object.keys(network).map((id) => ({ city: id, name: id })) }));
+      if (name === "atlas" || name === "trips" || name === "meta") asked.push(`${city}/${name}${name !== "meta" && String(url).includes("?") ? " afresh" : ""}`);
+      const here = await network[city];
       if (here instanceof Error) throw here;
       const body = name === "meta" ? here?.atlas.meta : name === "atlas" ? here?.atlas : name === "trips" ? here?.trips : undefined;
       return body ? new Response(JSON.stringify(body)) : new Response("", { status: 404 });
@@ -65,6 +66,8 @@ export async function open(network: Record<string, Files | Error>, clock: string
     see: (id: string) => document.box(id).text,
     box: document.box,
     document,
+    /** When all that was on its way has arrived. */
+    settled: () => new Promise((done) => setTimeout(done, 5)),
     load: (city: string) => run("loadCity(city)", { city }) as Promise<boolean>,
     at(next: string, on = day) {
       time.now = instant(next, on);

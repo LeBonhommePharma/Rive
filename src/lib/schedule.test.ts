@@ -269,6 +269,28 @@ describe("journeys", () => {
     assert.equal(trip(net, "Home", "B", "08:00"), "5 min walk, 1 08:20-08:40");
   });
 
+  it("walk no further than the bus makes them, to board it, to change to it and from where it lets them off", () => {
+    const towards = (calls: Call[]) => ({ line: "1", calls });
+    const boarding = city({
+      stops: { P: { km: 0 }, Q: { km: 0.7 }, Home: { km: 1.4 }, B: { km: 9 } },
+      trips: [towards([["P", "08:20"], ["Q", "08:22"], ["Home", "08:24"], ["B", "08:40"]])],
+    });
+    assert.equal(trip(boarding, "Home", "B", "08:00"), "1 08:24-08:40", "not nineteen minutes back to P for the same bus");
+    assert.equal(trip(boarding, "Q", "B", "08:00"), "1 08:22-08:40");
+
+    const changing = city({
+      stops: { A: { km: 0 }, X: { km: 5 }, W: { km: 6 }, B: { km: 12 } },
+      trips: [towards([["A", "08:00"], ["X", "08:10"]]), { line: "2", calls: [["W", "08:30"], ["X", "08:33"], ["B", "08:50"]] }],
+    });
+    assert.equal(trip(changing, "A", "B", "07:55"), "1 08:00-08:10, 2 min walk, 2 08:33-08:50", "not thirteen minutes to W");
+
+    const leaving = city({
+      stops: { A: { km: 0 }, Y: { km: 5 }, Z: { km: 5.375 }, Home: { km: 5.6 } },
+      trips: [towards([["A", "08:00"], ["Y", "08:10"], ["Z", "08:15"]])],
+    });
+    assert.equal(trip(leaving, "A", "Home", "07:55"), "1 08:00-08:15, 3 min walk", "at 08:18 either way");
+  });
+
   it("go round a stop a detour has closed", () => {
     const net = city({
       stops: { A: { km: 0 }, B: { km: 5 }, C: { km: 5.5 } },

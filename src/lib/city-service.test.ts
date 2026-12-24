@@ -4,7 +4,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import type { Atlas } from "./atlas/types";
-import { daysUntilService } from "./services";
 import {
   assertCoverageIncludesToday,
   coverageEndYyyymmdd,
@@ -13,6 +12,7 @@ import {
   montrealYyyymmdd,
   publicationInForce,
 } from "../../scripts/gtfs-coverage.mjs";
+import { daysUntilService, networkOf } from "./schedule-testkit";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -99,7 +99,7 @@ describe("shipped city service for now", () => {
     it(`${city} runs service today or within three days`, () => {
       const atlas = JSON.parse(readFileSync(join(root, "public", "data", city, "atlas.json"), "utf8")) as Atlas;
       assert.notEqual(
-        daysUntilService(atlas, now),
+        daysUntilService(networkOf(atlas, {}), now),
         null,
         `${city} has no service from ${now.toISOString()} on (coverage end ${coverageEndYyyymmdd(atlas)})`,
       );

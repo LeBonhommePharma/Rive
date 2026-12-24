@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { Atlas, AtlasStop, Timetable } from "./atlas/types";
-import { departuresAtStop, networkOf } from "./schedule-testkit";
-import { activeServiceIndexes, daysUntilService, followingServiceIndexes } from "./services";
+import { daysUntilService, departuresAtStop, networkOf } from "./schedule-testkit";
+import { activeServiceIndexes, followingServiceIndexes } from "./services";
 import { minutesOfDay } from "./time";
 
 function shippedCities(): string[] {
@@ -120,9 +120,9 @@ describe("city index contract", () => {
       // Not "today": Sherbrooke and Trois-Rivières run nothing on 25 December
       // and 1 January, and say so in their own calendars.
       it("has an active service today or within three days", () => {
-        const { atlas } = loadCity(city);
+        const { atlas, timetable } = loadCity(city);
         assert.notEqual(
-          daysUntilService(atlas, new Date()),
+          daysUntilService(networkOf(atlas, timetable), new Date()),
           null,
           `${city} has no active service from ${new Date().toISOString()} on`,
         );

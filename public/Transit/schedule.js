@@ -510,6 +510,7 @@ function search(net, { from, to, clock, isClosed, banned, latest }) {
   const found = [];
 
   for (let round = 0; round < MAX_RIDES; round++) {
+    const metersTo = (stop) => (round === 0 ? access.get(stop) : changes[round - 1].get(stop).meters);
     const queue = new Map();
     for (const stop of ready[round].keys()) {
       const calls = net.calls[stop];
@@ -538,7 +539,8 @@ function search(net, { from, to, clock, isClosed, banned, latest }) {
               ride.set(stop, { pattern, board: boarded, alight: at, start: trip.start, run: trip.run, arrive: minute });
               if (egress.has(stop)) {
                 const total = minute + minutesOnFoot(egress.get(stop));
-                if (total < bestEnd) {
+                // As soon by either stop: the one with less to walk.
+                if (total < bestEnd || (total === bestEnd && end && egress.get(stop) < egress.get(end.stop))) {
                   bestEnd = total;
                   end = { stop, arrive: total };
                 }
@@ -547,10 +549,11 @@ function search(net, { from, to, clock, isClosed, banned, latest }) {
           }
           if (closed || at === stops.length - 1 || pattern.noBoarding.has(at)) continue;
           const from = ready[round].get(stop);
-          if (from === undefined || (trip && from >= trip.start + runs[trip.run].leave[at])) continue;
-          const sooner = catchTrip(runs, trips, at, from);
-          if (sooner && sooner !== trip) {
-            trip = sooner;
+          if (from === undefined || (trip && from > trip.start + runs[trip.run].leave[at])) continue;
+          const caught = catchTrip(runs, trips, at, from);
+          // Of the stops where the same bus can be caught, the one the rider walks least to.
+          if (caught && (caught !== trip || metersTo(stop) < metersTo(stops[boarded]))) {
+            trip = caught;
             boarded = at;
           }
         }

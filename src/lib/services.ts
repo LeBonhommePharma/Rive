@@ -70,20 +70,3 @@ export function followingServiceIndexes(
 ): Set<number> {
   return serviceIndexesDaysAway(atlas, date, 1);
 }
-
-/**
- * Days until the atlas next runs anything: 0 for today, null for nothing within
- * `limit` days. An empty day is not an expired feed. Sherbrooke and
- * Trois-Rivières publish 25 December and 1 January with no service at all, and
- * Trois-Rivières adds 2 January.
- */
-export function daysUntilService(
-  atlas: Pick<Atlas, "services" | "calendar" | "exceptions">,
-  date: Date,
-  limit = 3,
-): number | null {
-  for (let days = 0; days <= limit; days += 1) {
-    if (serviceIndexesDaysAway(atlas, date, days).size > 0) return days;
-  }
-  return null;
-}

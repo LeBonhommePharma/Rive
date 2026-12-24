@@ -5,7 +5,6 @@ import { createInterface } from "node:readline";
 const MAX_SYNC_CSV_BYTES = 128 * 1024 * 1024;
 export const MAX_CSV_BYTES = 512 * 1024 * 1024;
 const MAX_CSV_ROW_CHARS = 2 * 1024 * 1024;
-const MAX_STREAM_ROWS = 10_000_000;
 const MAX_SYNC_ROWS = 1_000_000;
 const MAX_FIELDS = 256;
 
@@ -94,7 +93,6 @@ export async function readCsvStream(path, onRow) {
   const lines = createInterface({ input: createReadStream(path, { encoding: "utf8" }), crlfDelay: Infinity });
   const assembler = rowAssembler(path);
   let headers = null;
-  let rows = 0;
   for await (const line of lines) {
     const row = assembler.push(line);
     if (row === null) continue;
@@ -102,8 +100,6 @@ export async function readCsvStream(path, onRow) {
       headers = headersOf(row);
       continue;
     }
-    rows += 1;
-    if (rows > MAX_STREAM_ROWS) throw new Error(`GTFS row count too large: ${path}`);
     onRow(record(headers, row));
   }
   assembler.end();

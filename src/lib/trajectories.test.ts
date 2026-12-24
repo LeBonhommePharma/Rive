@@ -37,9 +37,11 @@ import { createInterface } from "node:readline";
 import { describe, it } from "node:test";
 import { feedCoverageEnd, montrealYyyymmdd } from "../../scripts/gtfs-coverage.mjs";
 import { loadCatalogFromFile, regionsFromCatalog } from "../../scripts/gtfs-catalog.mjs";
+import { StopTimes, buildPatterns, fillBlankTimes } from "../../scripts/gtfs-trips.mjs";
 import {
   encodeShape,
   gtfsMinutes,
+  gtfsSeconds,
 } from "../../scripts/ingest-gtfs.mjs";
 import {
   cacheBustUrl,
@@ -75,6 +77,8 @@ type TripRef = {
   dir: 0 | 1;
   shapeId: string;
   headsign: string;
+  serviceId: string;
+  frequencies?: Array<{ startSec: number; endSec: number; headwaySec: number }>;
 };
 
 type CsvRow = Record<string, string>;
@@ -375,29 +379,50 @@ function minutesMatch(label: string, expected: Map<string, MinuteSet>, live: Map
   assert.equal(problems.length, 0, `${label} timetable minutes differ: ${problems.join(" | ")}`);
 }
 
-/**
- * The same minutes, off trips.json: every stop of every trip, the last one too,
- * where the bus arrives and leaves nothing. Trips on a service past the atlas's
- * own belong to the publication before or after this one.
- */
-function tripMinutes(net: Network, atlas: Atlas, routes: Map<string, unknown>): Map<string, MinuteSet> {
-  const out = new Map<string, MinuteSet>();
+type Runs = Array<[starts: number[], run: number | number[]]>;
+
+/** Adds the minutes at which these trips are at each of their stops, the last one too. */
+function addTrips(out: Map<string, MinuteSet>, { r, d, stops, runs }: { r: string; d: number; stops: string[]; runs: string[] }, trips: Runs): void {
   const digits = (text: string) => (text.includes(",") ? text.split(",").map(Number) : [...text].map((c) => parseInt(c, 36)));
+  const hops = runs.map((run) => {
+    let at = 0;
+    return digits(run.split("|")[0]).map((hop) => (at += hop));
+  });
+  stops.forEach((stop, i) => {
+    const key = `${stop}\t${r}\t${d}`;
+    let times = out.get(key);
+    if (!times) out.set(key, (times = new MinuteSet()));
+    for (const [starts, run] of trips) starts.forEach((start, j) => times.add(start + hops[Array.isArray(run) ? run[j] : run][i]));
+  });
+}
+
+/**
+ * The minutes riders are sent. Trips on a service past the atlas's own belong to
+ * the publication before or after this one.
+ */
+function shippedMinutes(net: Network, atlas: Atlas, routes: Map<string, unknown>): Map<string, MinuteSet> {
+  const out = new Map<string, MinuteSet>();
   for (const { packed } of net.patterns) {
     if (!routes.has(packed.r)) continue;
-    const runs = packed.k.map((run: string) => {
-      let at = 0;
-      return digits(run.split("|")[0]).map((hop) => (at += hop));
-    });
-    for (const [services, starts, run] of packed.t as Array<[number[], number[], number | number[]]>) {
-      if (!services.some((service) => service < atlas.services.length)) continue;
-      packed.s.forEach((stop: number, i: number) => {
-        const key = `${net.stopIds[stop]}\t${packed.r}\t${packed.d}`;
-        let times = out.get(key);
-        if (!times) out.set(key, (times = new MinuteSet()));
-        starts.forEach((start, j) => times.add(start + runs[Array.isArray(run) ? run[j] : run][i]));
-      });
-    }
+    const trips = (packed.t as Array<[number[], ...Runs[number]]>)
+      .filter(([services]) => services.some((service) => service < atlas.services.length))
+      .map(([, starts, run]): Runs[number] => [starts, run]);
+    if (trips.length > 0) addTrips(out, { r: packed.r, d: packed.d, stops: packed.s.map((stop: number) => net.stopIds[stop]), runs: packed.k }, trips);
+  }
+  return out;
+}
+
+/**
+ * The minutes the feed gives them: the times it leaves blank filled in, a line
+ * that runs every so often written out, a trip whose clock runs backwards left
+ * out, and no service that has no date left.
+ */
+function feedMinutes(patterns: ReturnType<typeof buildPatterns>["patterns"], atlas: Atlas, net: Network): Map<string, MinuteSet> {
+  const running = new Set(atlas.services.filter((_, i) => net.services[i].includes("1")));
+  const out = new Map<string, MinuteSet>();
+  for (const { r, d, stops, runs, services } of patterns as Array<{ r: string; d: number; stops: string[]; runs: Map<string, number>; services: Map<string, Map<string, [number, number]>> }>) {
+    const trips = [...services].filter(([id]) => running.has(id)).flatMap(([, departures]) => [...departures.values()].map(([start, run]): Runs[number] => [[start], run]));
+    if (trips.length > 0) addTrips(out, { r, d, stops, runs: [...runs.keys()] }, trips);
   }
   return out;
 }
@@ -492,6 +517,7 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
         dir: dirIndex,
         shapeId,
         headsign,
+        serviceId: prefixed(feed.prefix, row.service_id),
       };
       trips.push(trip);
       const skey = `${routeId}|${dirIndex}`;
@@ -522,16 +548,19 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
     }
 
     const representative = new Map<string, string>();
-    const tripById = new Map<string, { routeId: string; dir: 0 | 1 }>();
+    const tripById = new Map(trips.map((trip, index) => [trip.id, { ...trip, index }]));
     for (const trip of trips) {
-      tripById.set(trip.id, { routeId: trip.routeId, dir: trip.dir });
       const skey = `${trip.routeId}|${trip.dir}`;
       if (representative.has(skey)) continue;
       const chosen = chosenShape.get(skey);
       if (chosen && trip.shapeId !== chosen) continue;
       representative.set(skey, trip.id);
     }
-    trips.length = 0;
+    await readCsv(join(dir, "frequencies.txt"), (row) => {
+      const trip = trips[tripById.get(prefixed(feed.prefix, row.trip_id))?.index ?? -1];
+      const [startSec, endSec] = [gtfsSeconds(row.start_time), gtfsSeconds(row.end_time)];
+      if (trip && startSec != null && endSec != null) (trip.frequencies ??= []).push({ startSec, endSec, headwaySec: Number(row.headway_secs) });
+    });
 
     const shapePoints = new Map<string, Array<[number, number, number]>>();
     const wantedShapes = new Set(chosenShape.values());
@@ -556,12 +585,20 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
     const wantedTrips = new Set(representative.values());
     const tripStops = new Map<string, Array<{ seq: number; stopId: string; min: number }>>();
     const liveMinutes = new Map<string, MinuteSet>();
+    const stopTimes = new StopTimes();
+    const stopIds: string[] = [];
+    const stopNumber = new Map<string, number>();
     await readCsv(join(dir, "stop_times.txt"), (row) => {
       const trip = tripById.get(prefixed(feed.prefix, row.trip_id));
       if (!trip) return;
       const stopId = prefixed(feed.prefix, row.stop_id);
       const dep = gtfsMinutes(row.departure_time || row.arrival_time);
       const seq = Number(row.stop_sequence || 0);
+      if (stopId) {
+        let number = stopNumber.get(stopId);
+        if (number === undefined) stopNumber.set(stopId, (number = stopIds.push(stopId) - 1));
+        stopTimes.add(trip.index, number, seq, gtfsMinutes(row.arrival_time), gtfsMinutes(row.departure_time), row.pickup_type === "1", row.drop_off_type === "1");
+      }
       if (stopId && dep != null) {
         const key = `${stopId}\t${trip.routeId}\t${trip.dir}`;
         let times = liveMinutes.get(key);
@@ -575,7 +612,7 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
       if (wantedTrips.has(tripId)) {
         const arr = gtfsMinutes(row.arrival_time || row.departure_time);
         const list = tripStops.get(tripId) || [];
-        list.push({ seq, stopId, min: arr ?? dep ?? 0 });
+        list.push({ seq, stopId, min: arr ?? -1 });
         tripStops.set(tripId, list);
       }
     });
@@ -583,8 +620,9 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
     const sequenceOf = (tripId: string): { stops: string[]; hops: number[] } => {
       const rows = (tripStops.get(tripId) || []).slice().sort((a, b) => a.seq - b.seq);
       const stops = rows.map((row) => row.stopId);
-      const hops: number[] = [];
-      for (let i = 1; i < rows.length; i++) hops.push(Math.max(0, rows[i].min - rows[i - 1].min));
+      const minutes = rows.map((row) => row.min);
+      fillBlankTimes(minutes, minutes.slice());
+      const hops = minutes.slice(1).map((minute, i) => Math.max(0, Math.max(0, minute) - Math.max(0, minutes[i])));
       return { stops, hops };
     };
 
@@ -673,18 +711,8 @@ async function validateFeed(region: Region, feed: Feed, atlas: Atlas, timetable:
     }
     assert.ok(expectedMinutes.size > 0, `${feed.agencyHint} timetable has no departures`);
     minutesMatch(`${region.city}/${feed.agencyHint}`, expectedMinutes, liveMinutes);
-    // trips.json leaves out a service with no date left on it; timetable.json, just matched to the feed, does not.
-    const runningMinutes = new Map<string, MinuteSet>();
-    for (const [stopId, rows] of Object.entries(timetable)) {
-      for (const row of rows) {
-        if (!liveRoutes.has(row.r) || !row.s.some((service) => net.services[service].includes("1"))) continue;
-        const key = `${stopId}\t${row.r}\t${row.d}`;
-        const times = runningMinutes.get(key) ?? new MinuteSet();
-        for (const minute of row.t) times.add(minute);
-        runningMinutes.set(key, times);
-      }
-    }
-    minutesMatch(`${region.city}/${feed.agencyHint} trips.json`, tripMinutes(net, atlas, liveRoutes), runningMinutes);
+    const { patterns } = buildPatterns({ trips, stopTimes, stopIds });
+    minutesMatch(`${region.city}/${feed.agencyHint} trips.json`, shippedMinutes(net, atlas, liveRoutes), feedMinutes(patterns, atlas, net));
 
     console.log(
       `TRAJECTORY ${region.city} | ${feed.agencyHint} | ${feedStart}..${coverageEnd} | routes=${liveRoutes.size} | stops=${atlasStops} | directions=${directions} | etag=${fetched.etag || "-"} | last-modified=${fetched.lastModified || "-"} | x-cache=${fetched.xCache || "-"} | verdict=match`,
