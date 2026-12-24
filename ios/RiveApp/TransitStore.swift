@@ -20,11 +20,19 @@ final class TransitStore {
   private(set) var isLoading = false
   private(set) var isRefreshing = false
   var errorMessage: String?
-  private(set) var favorites: Set<String>
+  private(set) var favorites: FavoriteStops {
+    didSet {
+      guard favorites != oldValue else { return }
+      defaults.set(favorites.poles, forKey: "rive.favoriteStops")
+      defaults.removeObject(forKey: "rive.favorites")
+    }
+  }
   var schedule: TransitSchedule? { loaded?.schedule }
 
   init() {
-    favorites = Set(defaults.stringArray(forKey: "rive.favorites") ?? [])
+    // Once a list, without the codes on the poles.
+    let listed = Dictionary((defaults.stringArray(forKey: "rive.favorites") ?? []).map { ($0, "") }, uniquingKeysWith: { first, _ in first })
+    favorites = FavoriteStops(poles: defaults.dictionary(forKey: "rive.favoriteStops") as? [String: String] ?? listed)
     repository = TransitRepository(
       bundledDirectory: Bundle.main.resourceURL!.appendingPathComponent("data"),
       cacheDirectory: URL.cachesDirectory.appendingPathComponent("RiveSchedules", isDirectory: true))
@@ -50,8 +58,7 @@ final class TransitStore {
     do {
       let value = try await repository.load(city: requested)
       guard cityID == requested, !Task.isCancelled else { return }
-      loaded = value
-      revision = UUID()
+      show(value)
     } catch {
       guard cityID == requested, !Task.isCancelled else { return }
       errorMessage = error.localizedDescription
@@ -67,8 +74,7 @@ final class TransitStore {
     do {
       let value = try await repository.refresh(city: requested)
       guard cityID == requested, !Task.isCancelled else { return }
-      loaded = value
-      revision = UUID()
+      show(value)
     } catch {
       guard cityID == requested, !Task.isCancelled else { return }
       errorMessage = loaded == nil ? error.localizedDescription
@@ -76,16 +82,22 @@ final class TransitStore {
     }
   }
 
-  func isFavorite(_ stop: TransitStop) -> Bool { favorites.contains("\(cityID)|\(stop.id)") }
-
-  func toggleFavorite(_ stop: TransitStop) {
-    let key = "\(cityID)|\(stop.id)"
-    if favorites.contains(key) { favorites.remove(key) } else { favorites.insert(key) }
-    defaults.set(favorites.sorted(), forKey: "rive.favorites")
+  private func show(_ value: LoadedTransit) {
+    loaded = value
+    revision = UUID()
+    favorites.renumber(cityID, by: value.schedule)
   }
 
+  /// The stop as today's schedule knows it: a screen can stay open through a change of season.
+  func current(_ stop: TransitStop) -> TransitStop { schedule?.again(stop.id, pole: stop.pole) ?? stop }
+
+  func isFavorite(_ stop: TransitStop) -> Bool { favorites.contains(stop, in: cityID) }
+
+  func toggleFavorite(_ stop: TransitStop) { favorites.toggle(stop, in: cityID) }
+
   func clearPersonalData() {
-    favorites.removeAll()
+    favorites = FavoriteStops()
+    defaults.removeObject(forKey: "rive.favoriteStops")
     defaults.removeObject(forKey: "rive.favorites")
     defaults.removeObject(forKey: "rive.city")
   }

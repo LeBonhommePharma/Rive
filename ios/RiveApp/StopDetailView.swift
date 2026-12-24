@@ -3,10 +3,14 @@ import RiveKit
 import SwiftUI
 
 struct StopDetailView: View {
-  let stop: TransitStop
+  let opened: TransitStop
   @Environment(TransitStore.self) private var store
   @State private var selectedDate = Date()
   @State private var useNow = true
+
+  init(stop: TransitStop) { opened = stop }
+
+  private var stop: TransitStop { store.current(opened) }
 
   var body: some View {
     TimelineView(.everyMinute) { context in

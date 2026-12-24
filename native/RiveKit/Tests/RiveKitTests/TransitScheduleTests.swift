@@ -15,6 +15,24 @@ final class TransitScheduleTests: XCTestCase {
     schedule.board(at: stop(id), after: date(moment)).first { $0.route.id == route && (headsign == nil || $0.headsign == headsign) }
   }
 
+  func testAStopIsKnownAgainByTheCodeOnItsPole() {
+    XCTAssertEqual(schedule.again("w1", pole: stop("w2").pole)?.id, "w1", "a number it still has")
+    XCTAssertEqual(schedule.again("autumn:w1", pole: "AAA|W1")?.id, "w1")
+    XCTAssertNil(schedule.again("autumn:w1", pole: "BBB|W1"), "another agency's pole")
+    XCTAssertNil(schedule.again("autumn:w1", pole: nil))
+  }
+
+  func testFavoritesFollowTheirStopsIntoANewSeason() {
+    var kept = FavoriteStops(poles: ["ville|autumn:w1": "AAA|W1", "ville|w2": "", "ville|gone": "AAA|gone", "ailleurs|w1": ""])
+    kept.renumber("ville", by: schedule)
+    XCTAssertEqual(kept.poles, ["ville|w1": "AAA|W1", "ville|w2": "AAA|W2", "ville|gone": "AAA|gone", "ailleurs|w1": ""])
+    XCTAssertTrue(kept.contains(stop("w1"), in: "ville"))
+    kept.toggle(stop("w1"), in: "ville")
+    XCTAssertFalse(kept.contains(stop("w1"), in: "ville"))
+    kept.toggle(stop("w1"), in: "ville")
+    XCTAssertEqual(kept.poles["ville|w1"], "AAA|W1")
+  }
+
   func testABusToTheGarageIsNotALine() {
     XCTAssertTrue(stop("w1").routes.contains("HLP"), "the agency lists it")
     XCTAssertEqual(schedule.lineNames(at: stop("w1")), ["1", "1x", "N", "Ns"])

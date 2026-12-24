@@ -196,7 +196,7 @@ function city() {
   const routes = [...routesOf("AAA", TRIPS), ...routesOf("BBB", OTHER_TRIPS)];
   const stopsOf = (table, lines) =>
     Object.entries(table).map(([id, stop]) => ({
-      id, code: id.toUpperCase(), name: `Arrêt ${id}`, kind: 0, wheel: 0, ...stop,
+      id, code: id.toUpperCase(), name: `Arrêt ${id}`, agencyId: id === "e2-other" || id === "o1" ? "BBB" : "AAA", kind: 0, wheel: 0, ...stop,
       routes: lines.filter((route) => route.dirs[0].stops.some((at) => [id, ...(stop.children ?? [])].includes(at))).map((route) => route.id),
     }));
   const stops = stopsOf(STOPS, routes);

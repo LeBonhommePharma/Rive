@@ -32,7 +32,7 @@ struct JourneyView: View {
 
   private var trip: Trip? {
     guard let origin, let destination else { return nil }
-    return Trip(origin: origin, destination: destination, chosenTime: useNow ? nil : chosenTime, revision: store.revision)
+    return Trip(origin: store.current(origin), destination: store.current(destination), chosenTime: useNow ? nil : chosenTime, revision: store.revision)
   }
 
   var body: some View {

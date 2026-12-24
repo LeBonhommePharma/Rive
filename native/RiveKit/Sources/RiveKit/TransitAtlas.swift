@@ -41,6 +41,10 @@ public struct TransitStop: Codable, Hashable, Identifiable, Sendable {
   public let routes: [String]
   public let children: [String]?
   public let aliases: [String]?
+  public let agencyId: String?
+
+  /// The code printed on the pole, with the agency whose it is. It outlives the stop's id.
+  public var pole: String? { code.flatMap { $0.isEmpty ? nil : "\(agencyId ?? "")|\($0)" } }
 
   /// A stop's own id, its platforms, and the station it belongs to.
   public var platformIDs: [String] { [id] + (children ?? []) + (parent.map { [$0] } ?? []) }
