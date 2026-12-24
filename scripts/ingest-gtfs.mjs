@@ -1096,7 +1096,7 @@ function collectOnDiskMetas(outDir, regions) {
 function writeIndexFromDisk(outDir, regions, failures = []) {
   writeFileSync(
     join(outDir, "index.json"),
-    JSON.stringify(buildIndexPayload(new Date().toISOString(), collectOnDiskMetas(outDir, regions), failures), null, 2),
+    `${JSON.stringify(buildIndexPayload(new Date().toISOString(), collectOnDiskMetas(outDir, regions), failures), null, 2)}\n`,
   );
 }
 
