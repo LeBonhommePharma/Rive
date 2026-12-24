@@ -169,7 +169,8 @@ of the suite does not.
 `public/favicon.svg`, `scripts/publish-transit.mjs`, `scripts/*.test.mjs`,
 `package.json` and `.github/workflows/deploy.yml`. A commit that only touches
 `src/`, `ios/` or `native/` publishes nothing. `ci.yml` has no path filter: it runs
-`tsc --noEmit`, `eslint` and `npm test` on every pull request and every push to `main`.
+`tsc --noEmit`, `eslint` and `npm test` on every pull request and every push to `main`,
+and on a Mac `scripts/swift-test` and the tests of the iOS app.
 
 Treat the ingest and the test suite as load-bearing. Do not weaken the gate to get a
 build out; `DEPLOY.md` documents the rollback path instead.

@@ -29,6 +29,7 @@ struct RouteBadge: View {
 struct StopRow: View {
   let stop: TransitStop
   let schedule: TransitSchedule
+
   var body: some View {
     HStack(spacing: 12) {
       Image(systemName: stop.kind == 1 ? "tram.fill" : "bus.fill")
@@ -36,8 +37,8 @@ struct StopRow: View {
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 5) {
         Text(stop.name).font(.body.weight(.medium))
-        Text(stop.routes.prefix(5).compactMap { schedule.routesByID[$0]?.shortName }.joined(separator: " · "))
-          .font(.caption).foregroundStyle(.secondary)
+        Text(schedule.lineNames(at: stop).joined(separator: " · "))
+          .font(.caption).foregroundStyle(.secondary).lineLimit(2)
       }
       Spacer(minLength: 4)
       if let code = stop.code, !code.isEmpty {
@@ -61,15 +62,19 @@ struct CityPicker: View {
   }
 }
 
+/// What went wrong with the schedules, and what the agencies have not published for the day asked
+/// about: those that serve `stop`, or the whole city's.
 struct DataStatusView: View {
+  let moment: Date
+  var stop: TransitStop?
   @Environment(TransitStore.self) private var store
   var body: some View {
     if let error = store.errorMessage {
       Label(error, systemImage: "exclamationmark.triangle")
         .font(.footnote).foregroundStyle(.secondary)
     }
-    if let schedule = store.schedule, !schedule.isWithinFeed(Date()) {
-      Label("La période publiée est terminée ou n’a pas commencé. Actualisez les horaires.", systemImage: "calendar.badge.exclamationmark")
+    ForEach(store.schedule?.missingSchedules(on: moment, at: stop) ?? [], id: \.self) { sentence in
+      Label(sentence, systemImage: "calendar.badge.exclamationmark")
         .font(.footnote).foregroundStyle(.orange)
     }
   }
@@ -90,10 +95,4 @@ struct ScheduleUnavailableView: View {
       }
     }
   }
-}
-
-func transitClock(_ date: Date, timeZone: TimeZone) -> String {
-  var style = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
-  style.timeZone = timeZone
-  return date.formatted(style)
 }

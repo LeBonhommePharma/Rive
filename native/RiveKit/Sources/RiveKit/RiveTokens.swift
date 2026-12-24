@@ -31,7 +31,7 @@ public extension Color {
 
 /// Day/night tokens from `public/Transit/index.html`. Day is the default.
 /// Terra is an accent (alerts), not primary chrome. Primary CTA uses chip/sodium.
-public struct RiveTokens {
+public struct RiveTokens: Sendable {
   public var ink: Color
   public var inkSoft: Color
   public var paper: Color

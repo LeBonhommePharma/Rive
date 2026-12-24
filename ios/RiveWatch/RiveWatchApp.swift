@@ -46,7 +46,7 @@ private struct WatchIdleView: View {
 }
 
 #if canImport(WatchConnectivity) && os(watchOS)
-/// Watch-side inbox for the application context and low-latency tick sent by PhoneToWatch.
+/// Watch-side inbox for the application context and the message sent by PhoneToWatch.
 /// The last valid payload is persisted so launching RiveWatch is one tap even when the
 /// phone is temporarily unreachable.
 final class WatchDepartureStore: NSObject, ObservableObject, WCSessionDelegate, @unchecked Sendable {
@@ -74,8 +74,7 @@ final class WatchDepartureStore: NSObject, ObservableObject, WCSessionDelegate, 
       return
     }
 
-    let data = (payload["live"] as? Data) ?? (payload["tick"] as? Data)
-    guard let data, !data.isEmpty,
+    guard let data = payload["live"] as? Data,
       let decoded = try? JSONDecoder().decode(LiveDeparture.self, from: data)
     else { return }
 

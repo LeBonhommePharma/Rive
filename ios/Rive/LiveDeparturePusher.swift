@@ -5,39 +5,20 @@ import RiveKit
 
 /// Starts an iPhone Live Activity. watchOS mirrors it; PhoneToWatch also pushes a pulse.
 enum LiveDeparturePusher {
-  static func contentState(for live: LiveDeparture, remain: Int) -> TransitAttributes.ContentState {
-    TransitAttributes.ContentState(
-      stopName: live.stopName,
-      routeShortName: live.routeShortName,
-      headsign: live.headsign,
-      colorHex: live.colorHex,
-      waitMinutes: remain,
-      clocks: live.clocks
-    )
+  /// Stale once the last departure is gone: there is nothing left to count down to.
+  private static func content(_ live: LiveDeparture) -> ActivityContent<LiveDeparture> {
+    ActivityContent(state: live, staleDate: live.departs.max()?.addingTimeInterval(60))
   }
 
-  static func start(city: String, live: LiveDeparture, remain: Int? = nil) throws {
-    let wait = remain ?? live.remainMinutes(at: Date())
+  static func start(_ live: LiveDeparture) throws {
     PhoneToWatch.shared.publish(live)
-    if Activity<TransitAttributes>.activities.isEmpty {
-      let attrs = TransitAttributes(city: city)
-      _ = try Activity<TransitAttributes>.request(
-        attributes: attrs,
-        content: .init(state: contentState(for: live, remain: wait), staleDate: Date().addingTimeInterval(45 * 60)),
-        pushType: nil
-      )
-    } else {
-      Task { await tick(live, remain: wait) }
+    guard Activity<TransitAttributes>.activities.isEmpty else {
+      Task {
+        for activity in Activity<TransitAttributes>.activities { await activity.update(content(live)) }
+      }
+      return
     }
-  }
-
-  static func tick(_ live: LiveDeparture, remain: Int? = nil) async {
-    let wait = remain ?? live.remainMinutes(at: Date())
-    PhoneToWatch.shared.publish(live)
-    let state = contentState(for: live, remain: wait)
-    for activity in Activity<TransitAttributes>.activities {
-      await activity.update(.init(state: state, staleDate: Date().addingTimeInterval(30 * 60)))
-    }
+    _ = try Activity<TransitAttributes>.request(attributes: TransitAttributes(city: live.city), content: content(live), pushType: nil)
   }
 
   static func end() async {
@@ -47,37 +28,21 @@ enum LiveDeparturePusher {
     }
   }
 
+  /// A command from src/lib/live-pulse.ts. Its `departs` are instants, in milliseconds since 1970.
   static func apply(command: [String: Any]) {
-    let action = command["action"] as? String ?? ""
-    if action == "end" || action.isEmpty {
-      Task { await end() }
-      return
-    }
-    let route = command["route"] as? String ?? ""
-    let departs = (command["departs"] as? [Any] ?? []).compactMap { value -> Int? in
-      if let n = value as? Int { return n }
-      if let n = value as? Double { return Int(n) }
-      return Int(String(describing: value))
-    }
-    if route.isEmpty || departs.isEmpty {
-      Task { await end() }
-      return
-    }
-    let remain = (command["remain"] as? Int) ?? LiveDeparture.remainMinutes(departs: departs, at: Date()) ?? 0
     let live = LiveDeparture(
       stopName: command["stop"] as? String ?? "",
       city: command["city"] as? String ?? "quebec",
-      routeShortName: route,
+      routeShortName: command["route"] as? String ?? "",
       headsign: command["headsign"] as? String ?? "",
       colorHex: command["color"] as? String ?? "#0071e3",
-      departMinutes: departs[0],
-      clocks: command["clocks"] as? [String] ?? []
+      departs: (command["departs"] as? [Double] ?? []).map { Date(timeIntervalSince1970: $0 / 1000) }
     )
-    if action == "update", !Activity<TransitAttributes>.activities.isEmpty {
-      Task { await tick(live, remain: remain) }
+    guard command["action"] as? String != "end", !live.routeShortName.isEmpty, live.remainMinutes(at: Date()) != nil else {
+      Task { await end() }
       return
     }
-    try? start(city: live.city, live: live, remain: remain)
+    try? start(live)
   }
 }
 #endif

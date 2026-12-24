@@ -60,7 +60,7 @@ Prochains départs, favoris et trajets pour Québec, Lévis, Montréal, Laval, L
 Rive affiche les horaires de transport collectif de Québec, Lévis, Montréal, Laval, Longueuil, Sherbrooke et Trois-Rivières, à partir des publications GTFS officielles des sociétés de transport. Gratuite, sans compte, sans publicité, et à code source ouvert.
 
 LES PROCHAINS DÉPARTS, À N'IMPORTE QUEL ARRÊT
-Cherchez un arrêt par son nom ou son numéro et voyez les prochains départs sur 24 heures, avec la ligne, la destination et le temps d'attente. Consultez l'arrêt où vous irez plus tard, pas seulement celui où vous êtes.
+Cherchez un arrêt par son nom ou son numéro et voyez les prochains départs de chaque ligne, avec la destination et le temps d'attente. Consultez l'arrêt où vous irez plus tard, pas seulement celui où vous êtes.
 
 UNE CARTE POUR EXPLORER
 Déplacez la carte pour lister les arrêts de la zone. Touchez « Autour de moi » pour centrer la carte sur votre position ; c'est facultatif, la recherche fonctionne sans localisation.
@@ -69,7 +69,7 @@ VOS FAVORIS
 Gardez vos arrêts habituels à portée de main. Ils restent sur votre appareil.
 
 UN TRAJET D'ARRÊT À ARRÊT
-Choisissez un départ, une destination et une heure. Rive propose des trajets directs ou avec une correspondance au même arrêt ou à la même station, selon les horaires publiés, avec des durées estimées. Un bouton ouvre Apple Plans pour marcher jusqu'à l'arrêt.
+Choisissez un départ, une destination et une heure. Rive propose des trajets avec deux correspondances au plus, marche comprise, aux heures publiées de chaque passage. Un bouton ouvre Apple Plans pour marcher jusqu'à l'arrêt.
 
 HORS CONNEXION
 Les horaires des quatre régions sont inclus dans l'application. Un bouton Actualiser télécharge la dernière publication quand vous le souhaitez. Seule la carte a besoin d'une connexion.
@@ -115,7 +115,7 @@ Next departures, favourites and stop-to-stop trips for Québec, Lévis, Montréa
 Rive shows public-transit timetables for Québec, Lévis, Montréal, Laval, Longueuil, Sherbrooke and Trois-Rivières, built from the transit agencies' official GTFS publications. Free, no account, no ads, open source. The app's interface is in French.
 
 NEXT DEPARTURES AT ANY STOP
-Search a stop by name or number and see the next 24 hours of departures with the route, the destination and the wait. Look up the stop you will use later, not only the one you are standing at.
+Search a stop by name or number and see the next departures of every line, with the destination and the wait. Look up the stop you will use later, not only the one you are standing at.
 
 A MAP TO EXPLORE
 Move the map to list the stops in view. Tap "Autour de moi" (Around me) to centre the map on your position; it is optional, and search works without location.
@@ -124,7 +124,7 @@ FAVOURITES
 Keep your usual stops one tap away. They stay on your device.
 
 STOP-TO-STOP TRIPS
-Pick a departure stop, a destination and a time. Rive proposes direct trips or trips with one transfer at the same stop or station, from the published timetables, with estimated durations. A button opens Apple Maps for the walk to the stop.
+Pick a departure stop, a destination and a time. Rive proposes trips with up to two transfers, walks included, at the published times of each vehicle. A button opens Apple Maps for the walk to the stop.
 
 OFFLINE
 Timetables for all four regions ship inside the app. A refresh button downloads the latest publication whenever you want. Only the map needs a connection.
@@ -220,7 +220,7 @@ Fonctionnement hors connexion : les horaires GTFS officiels des quatre régions 
 Parcours suggéré :
 1. Onglet Explorer (ville « Québec » par défaut) : taper « Youville » dans la recherche, ouvrir « D'Youville » (arrêt 1190) pour voir les prochains départs ; toucher « Ajouter aux favoris ».
 2. Onglet Favoris : l'arrêt apparaît ; glisser pour retirer.
-3. Onglet Trajet : « De » = D'Youville, « Vers » = un autre arrêt (par exemple chercher « Université Laval »), puis ouvrir une proposition pour la carte et les correspondances. Les durées sont des estimations et sont annoncées comme telles.
+3. Onglet Trajet : « De » = D'Youville, « Vers » = un autre arrêt (par exemple chercher « Université Laval »), puis ouvrir une proposition pour la carte et les correspondances. Les heures sont celles des horaires publiés ; seul le temps de marche est estimé, et c'est écrit.
 4. Changer de ville avec le sélecteur (Montréal, puis chercher « Berri-UQAM »).
 5. Onglet À propos > Confidentialité : politique intégrée ; « Effacer mes favoris et ma préférence de ville » supprime les données locales.
 
@@ -235,7 +235,7 @@ Offline operation: the official GTFS timetables of all four regions (Québec/Lé
 Suggested path:
 1. Explore tab (city "Québec" by default): type "Youville" in the search field, open "D'Youville" (stop 1190) to see next departures; tap "Ajouter aux favoris".
 2. Favoris tab: the stop is listed; swipe to remove.
-3. Trajet tab: "De" = D'Youville, "Vers" = another stop (for example search "Université Laval"), then open a proposal for the map and the transfer. Durations are estimates and are labelled as such.
+3. Trajet tab: "De" = D'Youville, "Vers" = another stop (for example search "Université Laval"), then open a proposal for the map and the transfer. The times are the published ones; only the walking time is an estimate, and the screen says so.
 4. Switch city with the picker (Montréal, then search "Berri-UQAM").
 5. À propos tab > Confidentialité: built-in privacy policy; "Effacer mes favoris et ma préférence de ville" deletes the local data.
 
@@ -351,5 +351,5 @@ Read from the files listed; nothing was compiled.
 
 - **English localisation of the location prompt.** `NSLocationWhenInUseUsageDescription` is French only; an English device shows the French text. Add `ios/RiveApp/en.lproj/InfoPlist.strings` (and `fr.lproj`), regenerate with XcodeGen, and add `en` to `knownRegions`. The whole UI is French, so this is consistent today.
 - **Trim dead framework linkage.** Exclude `TransitAttributes.swift`, `PhoneToWatch.swift`, `LiveDeparture.swift`, `BuildingShade.swift` (Metal) and `FoundationAssist.swift` from the `RiveKit` library target, or move them to a separate target, so the app binary does not link ActivityKit, WatchConnectivity, Metal and FoundationModels it never calls.
-- **Bundle size.** The `../public/data` folder is copied whole, including `pois.json`, `meta.json` and `realtime.json` (unused by the app, a few KB) and the 22 MB Montréal timetable. Acceptable; App Thinning does not reduce JSON.
+- **Bundle size.** `scripts/bundle-schedules` copies only what the app reads, 11 MB for the four regions. App Thinning does not reduce JSON.
 - **`CODE_SIGN_IDENTITY = "iPhone Developer"`** in both app configurations (`pbxproj:424,460`) is XcodeGen's legacy default; automatic signing overrides it at export, as the previous signed export showed. Removing it from the generated project would need an `xcodegen` run.

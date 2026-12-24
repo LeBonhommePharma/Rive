@@ -27,7 +27,7 @@ Rive enregistre localement, dans les préférences de l'application (UserDefault
 - vos **arrêts favoris** (identifiant de l'arrêt et ville) ;
 - la **ville sélectionnée**.
 
-Rive conserve aussi, dans le dossier de cache de l'application, la dernière copie des horaires publics téléchargés pour une ville (`atlas.json` et `timetable.json`), afin qu'ils restent consultables hors connexion.
+Rive conserve aussi, dans le dossier de cache de l'application, la dernière copie des horaires publics téléchargés pour une ville (`index.json`, `atlas.json` et `trips.json`), afin qu'ils restent consultables hors connexion.
 
 Ces données ne quittent pas l'appareil. Elles sont incluses dans la sauvegarde iCloud ou iTunes/Finder de l'appareil selon vos réglages iOS, comme pour toute application.
 
@@ -42,7 +42,7 @@ Ces données ne quittent pas l'appareil. Elles sont incluses dans la sauvegarde 
 
 L'application fonctionne hors connexion avec les horaires inclus. Elle établit des connexions réseau dans trois cas seulement :
 
-1. **Actualiser les horaires** (bouton dans Explorer et dans À propos) : Rive télécharge `atlas.json` et `timetable.json` de la ville choisie depuis `https://thebonhomme.com/transit/data/`, un site statique hébergé par GitHub Pages. La requête ne contient ni recherche, ni favori, ni position GPS ; elle contient seulement les informations techniques de toute requête web (adresse IP, ressource demandée, identifiant système de l'application `User-Agent`). Nous n'exploitons pas ces journaux d'accès. GitHub décrit ses pratiques dans sa [déclaration générale de confidentialité](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+1. **Actualiser les horaires** (bouton dans Explorer et dans À propos) : Rive télécharge `index.json`, puis, s'ils sont plus récents, `atlas.json` et `trips.json` de la ville choisie, depuis `https://thebonhomme.com/transit/data/`, un site statique hébergé par GitHub Pages. La requête ne contient ni recherche, ni favori, ni position GPS ; elle contient seulement les informations techniques de toute requête web (adresse IP, ressource demandée, identifiant système de l'application `User-Agent`). Nous n'exploitons pas ces journaux d'accès. GitHub décrit ses pratiques dans sa [déclaration générale de confidentialité](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 2. **Carte** : la carte de l'onglet Explorer et des détails de trajet est fournie par Apple MapKit. Les tuiles et requêtes cartographiques sont traitées par Apple selon la [politique de confidentialité d'Apple Plans](https://www.apple.com/legal/privacy/data/fr/apple-maps/). Rive ne reçoit rien de ces échanges.
 3. **Liens externes** : les boutons « Marcher vers cet arrêt » (ouvre Apple Plans avec les coordonnées de l'arrêt, pas les vôtres), « Signaler un problème », « Code source », « Rive sur le web » et les liens vers les sociétés de transport ouvrent une autre application ou Safari. Ces services appliquent leurs propres politiques.
 
@@ -95,7 +95,7 @@ Rive stores locally, in the app's preferences (UserDefaults):
 - your **favourite stops** (stop identifier and city);
 - the **selected city**.
 
-Rive also keeps, in the app's cache folder, the last copy of the public timetables downloaded for a city (`atlas.json` and `timetable.json`) so they remain available offline.
+Rive also keeps, in the app's cache folder, the last copy of the public timetables downloaded for a city (`index.json`, `atlas.json` and `trips.json`) so they remain available offline.
 
 This data does not leave the device. It is part of the device's iCloud or iTunes/Finder backup according to your iOS settings, like any app's data.
 
@@ -110,7 +110,7 @@ This data does not leave the device. It is part of the device's iCloud or iTunes
 
 The app works offline with the bundled timetables. It connects to the network in only three cases:
 
-1. **Refresh timetables** (button in Explore and in About): Rive downloads the selected city's `atlas.json` and `timetable.json` from `https://thebonhomme.com/transit/data/`, a static site hosted by GitHub Pages. The request carries no search, favourite or GPS position; only the technical information of any web request (IP address, requested resource, the app's system `User-Agent`). We do not use these access logs. GitHub describes its practices in its [General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
+1. **Refresh timetables** (button in Explore and in About): Rive downloads `index.json` and, when they are more recent, the selected city's `atlas.json` and `trips.json` from `https://thebonhomme.com/transit/data/`, a static site hosted by GitHub Pages. The request carries no search, favourite or GPS position; only the technical information of any web request (IP address, requested resource, the app's system `User-Agent`). We do not use these access logs. GitHub describes its practices in its [General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 2. **Map**: the map in the Explore tab and in journey details is provided by Apple MapKit. Map tiles and requests are handled by Apple under the [Apple Maps privacy policy](https://www.apple.com/legal/privacy/data/en/apple-maps/). Rive receives nothing from these exchanges.
 3. **External links**: "Marcher vers cet arrêt" (opens Apple Maps with the stop's coordinates, not yours), "Signaler un problème", "Code source", "Rive sur le web" and the transit agency links open another app or Safari. Those services apply their own policies.
 

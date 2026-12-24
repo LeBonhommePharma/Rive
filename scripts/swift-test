@@ -2,6 +2,19 @@
 # CLT has no XCTest / Testing.framework. Real checks are RiveKitCheck.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ANSWERS="$(mktemp -d)"
+trap 'rm -rf "$ANSWERS"' EXIT
+
+# The web page's own answers from the shipped data, made now, for the app to agree with.
+if command -v node >/dev/null 2>&1; then
+  node "$ROOT/scripts/swift-fixture.mjs" live "$ANSWERS"
+  set -- "$ANSWERS"
+else
+  echo "node is not on PATH: the shipped cities are opened, but not compared with the web page"
+  set --
+fi
+
 cd "$ROOT/native/RiveKit"
-swift build
-swift run --skip-update RiveKitCheck
+# Optimized: a city has hundreds of thousands of departures.
+swift build -c release
+swift run -c release RiveKitCheck "$@"

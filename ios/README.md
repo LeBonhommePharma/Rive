@@ -2,9 +2,9 @@
 
 Native SwiftUI and MapKit application for iPhone and iPad, with an iOS 17 deployment target. Open `Rive.xcodeproj` and select the **Rive** scheme. Xcode 26 or later is required by the package's Swift 6.2 tools version.
 
-The application target replaces the former WKWebView shell. Stop search, service-calendar lookup and stop-to-stop journey proposals run in Swift on the device. The existing four city datasets are bundled directly from `../public/data` so first launch does not require a network download. Apple Maps tiles still require connectivity. Favourites and the selected city are stored on the device. Location is requested only after tapping **Autour de moi**.
+The application target replaces the former WKWebView shell. Stop search, service-calendar lookup and stop-to-stop journey proposals run in Swift on the device. Every city's `atlas.json` and `trips.json` are copied from `../public/data` into the bundle by `scripts/bundle-schedules`, a build phase, so first launch does not require a network download. Apple Maps tiles still require connectivity. Favourites and the selected city are stored on the device. Location is requested only after tapping **Autour de moi**.
 
-The initial release includes scheduled departures and direct/one-transfer journey proposals. Arrival durations use the atlas's representative hop times and are labelled estimates. It does not include the old Watch prototype, Live Activity bridge, web weather service, crowd probes or Apple Intelligence UI. These source prototypes are not linked into the application target.
+The initial release includes scheduled departures and journey proposals of up to three rides, with walks between nearby stops. Departures and arrivals are those of the published trips; only the walks are estimated. The engine in `native/RiveKit` is a port of `public/Transit/schedule.js` and gives the same answers. The release does not include the old Watch prototype, Live Activity bridge, web weather service, crowd probes or Apple Intelligence UI. These source prototypes are not linked into the application target.
 
 ## Project and signing
 
@@ -33,7 +33,7 @@ xcodebuild -project ios/Rive.xcodeproj -scheme Rive \
   -derivedDataPath build/ios/DerivedData test
 ```
 
-The native tests cover decoding every bundled city, calendar exceptions, missing tomorrow service, GTFS times beyond midnight, agency time zones, daylight-saving transitions, accent-insensitive search, duplicate departures, data validation and transfer timing. The UI smoke test exercises stop search, favourites and in-app privacy without granting location permission. `native/RiveKit/Tests/RiveKitTests` can also run through `swift test --package-path native/RiveKit` with full Xcode selected.
+`scripts/swift-test` runs `RiveKitCheck`, which needs no Xcode: it puts the same questions to the Swift engine and to the web page's, on a small fixed city (`native/RiveKit/Fixtures`, written by `scripts/swift-fixture.mjs`) and, where Node is installed, on a sample of every shipped city. The unit tests cover the rules of the board and of the journeys one by one, refused files, and the choice between bundled, downloaded and published schedules. The UI tests exercise stop search, favourites, a change of city with a stop open, a journey, and in-app privacy, without granting location permission. `native/RiveKit/Tests/RiveKitTests` can also run through `swift test --package-path native/RiveKit` with full Xcode selected. The `swift` job of `.github/workflows/ci.yml` runs all of these on every pull request.
 
 The web regression suite remains `npm test`. The old source-string assertions requiring WKWebView handlers were removed because those handlers are no longer part of the native application; native behavior is tested through XCTest instead.
 
@@ -63,7 +63,7 @@ scripts/ios-release upload     # optional: altool upload; Xcode Organizer or Tra
 
 ## Data and privacy
 
-The refresh button fetches the selected city's `atlas.json` and `timetable.json` from `https://thebonhomme.com/transit/data/`, the published copy of `public/data/` described in [`DEPLOY.md`](../DEPLOY.md). It validates the pair and atomically saves one cached dataset. Failed refreshes preserve the previous usable data; cancelled or superseded city loads do not replace the selected city. No stop search, GPS coordinates or journey endpoints are included in these requests.
+The refresh button reads `index.json` and, when the server's schedules are more recent than the app's, the selected city's `atlas.json` and `trips.json`, from `https://thebonhomme.com/transit/data/`, the published copy of `public/data/` described in [`DEPLOY.md`](../DEPLOY.md). The three files name the build they belong to, and a set that does not match is refused. On launch the app reads the more recent of the last download and what it was built with. Failed refreshes preserve the previous usable data; cancelled or superseded city loads do not replace the selected city. No stop search, GPS coordinates or journey endpoints are included in these requests.
 
 The in-app privacy screen describes local preferences, optional location, Apple MapKit, data hosting and deletion controls. `PrivacyInfo.xcprivacy` declares the app's use of UserDefaults for its own settings. MapKit and hosting practices still need to be considered when answering App Store Connect's App Privacy questionnaire; the manifest is not a substitute for those answers or a published privacy-policy URL. [`PRIVACY.md`](PRIVACY.md) is the privacy-policy text to publish, and [`APP_STORE.md`](APP_STORE.md) holds the App Store Connect metadata, privacy questionnaire answers, review notes and submission checklist. `node scripts/appstore-metadata.mjs` checks the metadata character limits.
 

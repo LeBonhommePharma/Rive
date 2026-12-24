@@ -14,8 +14,8 @@
 		3921F4AB250404B82BD4D6D7 /* RiveApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A14C459EDBE2F0608B836B2 /* RiveApp.swift */; };
 		5054BD125011EFA00DBDFAE2 /* ExploreView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE85C4EF9E161067D02E054E /* ExploreView.swift */; };
 		582051829ED7EDF3DA92BC5B /* TransitScheduleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 801CAF3CAAD0BB7654112187 /* TransitScheduleTests.swift */; };
+		3E90B1C46F27D58A0C4B7D15 /* TransitRepositoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4D7726E18C95B03F1E6D28A /* TransitRepositoryTests.swift */; };
 		5AE1D0ACF8A0BC9A54CE0E50 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2248C264246189C2C56284D9 /* Assets.xcassets */; };
-		73003DB313BEC4E1E61AC431 /* data in Resources */ = {isa = PBXBuildFile; fileRef = FC8F381F415E5C6727476392 /* data */; };
 		7B5383C8990FECB475B9B18A /* AboutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7B65A223B9A841E433C3E88 /* AboutView.swift */; };
 		845897DBC0AC74B5FE322A97 /* RiveRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 933C619C036F4B0928410856 /* RiveRootView.swift */; };
 		93CF9169307184AD81AC9F37 /* TransitComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF945D30348602D4A9144320 /* TransitComponents.swift */; };
@@ -56,6 +56,7 @@
 		5EC02615E9446A11C59BFA6A /* StopDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StopDetailView.swift; sourceTree = "<group>"; };
 		7ABEEB75C2A9110BA32A74E4 /* TransitLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitLocation.swift; sourceTree = "<group>"; };
 		801CAF3CAAD0BB7654112187 /* TransitScheduleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitScheduleTests.swift; sourceTree = "<group>"; };
+		A4D7726E18C95B03F1E6D28A /* TransitRepositoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitRepositoryTests.swift; sourceTree = "<group>"; };
 		933C619C036F4B0928410856 /* RiveRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RiveRootView.swift; sourceTree = "<group>"; };
 		BE85C4EF9E161067D02E054E /* ExploreView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExploreView.swift; sourceTree = "<group>"; };
 		CF945D30348602D4A9144320 /* TransitComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitComponents.swift; sourceTree = "<group>"; };
@@ -63,7 +64,6 @@
 		D137D719967569363AA68406 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		D522C1CDE11EEDC6C37ABDAA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		D7B65A223B9A841E433C3E88 /* AboutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AboutView.swift; sourceTree = "<group>"; };
-		FC8F381F415E5C6727476392 /* data */ = {isa = PBXFileReference; lastKnownFileType = folder; name = data; path = ../public/data; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -134,7 +134,6 @@
 		B0709852E451B7526C5765D8 = {
 			isa = PBXGroup;
 			children = (
-				FC8F381F415E5C6727476392 /* data */,
 				EA7EF81F8BADDD721C58FA9F /* Packages */,
 				5D91100953E27DE828291682 /* RiveApp */,
 				C1B265577744BF9AB4A349ED /* RiveKitTests */,
@@ -147,6 +146,7 @@
 		C1B265577744BF9AB4A349ED /* RiveKitTests */ = {
 			isa = PBXGroup;
 			children = (
+				A4D7726E18C95B03F1E6D28A /* TransitRepositoryTests.swift */,
 				801CAF3CAAD0BB7654112187 /* TransitScheduleTests.swift */,
 			);
 			name = RiveKitTests;
@@ -209,6 +209,7 @@
 				5E11E923D62A21BADBC0B7FA /* Sources */,
 				8F1A1C04A01BD531EDECEC12 /* Resources */,
 				81026D590028D8EE3E3D3D0B /* Frameworks */,
+				6C1F0B7D94E2A853D07B4E19 /* Bundle the schedules */,
 			);
 			buildRules = (
 			);
@@ -277,11 +278,32 @@
 			files = (
 				5AE1D0ACF8A0BC9A54CE0E50 /* Assets.xcassets in Resources */,
 				2DDA6F2350FC0D1E39BD4E9D /* PrivacyInfo.xcprivacy in Resources */,
-				73003DB313BEC4E1E61AC431 /* data in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		6C1F0B7D94E2A853D07B4E19 /* Bundle the schedules */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle the schedules";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"$SRCROOT/../scripts/bundle-schedules\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/data\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		51475A1D542BE9B6D75635FF /* Sources */ = {
@@ -313,6 +335,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E3228698FC4BF63034625427 /* BundledDataTests.swift in Sources */,
+				3E90B1C46F27D58A0C4B7D15 /* TransitRepositoryTests.swift in Sources */,
 				582051829ED7EDF3DA92BC5B /* TransitScheduleTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

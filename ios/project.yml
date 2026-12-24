@@ -21,9 +21,6 @@ targets:
     platform: iOS
     sources:
       - path: RiveApp
-      - path: ../public/data
-        type: folder
-        buildPhase: resources
     dependencies:
       - package: RiveKit
     settings:
@@ -35,6 +32,11 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: RiveApp/Info.plist
         SUPPORTS_MACCATALYST: NO
+    postBuildScripts:
+      - name: Bundle the schedules
+        basedOnDependencyAnalysis: false
+        script: |
+          "$SRCROOT/../scripts/bundle-schedules" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/data"
     scheme:
       testTargets:
         - RiveTests

@@ -7,6 +7,10 @@ import WatchConnectivity
 public final class PhoneToWatch: NSObject, WCSessionDelegate, @unchecked Sendable {
   public static let shared = PhoneToWatch()
 
+  private let lock = NSLock()
+  /// The last thing said, kept because the session refuses everything until it has finished activating.
+  private var latest: [String: Any]?
+
   private override init() {
     super.init()
     guard WCSession.isSupported() else { return }
@@ -15,19 +19,22 @@ public final class PhoneToWatch: NSObject, WCSessionDelegate, @unchecked Sendabl
   }
 
   public func publish(_ live: LiveDeparture) {
-    guard WCSession.default.activationState == .activated else { return }
-    let data = (try? JSONEncoder().encode(live)) ?? Data()
-    try? WCSession.default.updateApplicationContext(["live": data])
-    if WCSession.default.isReachable {
-      WCSession.default.sendMessage(["tick": data], replyHandler: nil, errorHandler: nil)
-    }
+    guard let data = try? JSONEncoder().encode(live) else { return }
+    say(["live": data])
   }
 
-  public func clear() {
-    guard WCSession.default.activationState == .activated else { return }
-    try? WCSession.default.updateApplicationContext(["live": Data(), "end": true])
+  public func clear() { say(["end": true]) }
+
+  private func say(_ payload: [String: Any]) {
+    lock.withLock { latest = payload }
+    deliver()
+  }
+
+  private func deliver() {
+    guard WCSession.default.activationState == .activated, let payload = lock.withLock({ latest }) else { return }
+    try? WCSession.default.updateApplicationContext(payload)
     if WCSession.default.isReachable {
-      WCSession.default.sendMessage(["end": true], replyHandler: nil, errorHandler: nil)
+      WCSession.default.sendMessage(payload, replyHandler: nil, errorHandler: nil)
     }
   }
 
@@ -35,7 +42,7 @@ public final class PhoneToWatch: NSObject, WCSessionDelegate, @unchecked Sendabl
     _ session: WCSession,
     activationDidCompleteWith activationState: WCSessionActivationState,
     error: Error?
-  ) {}
+  ) { deliver() }
 
   #if os(iOS)
   public func sessionDidBecomeInactive(_ session: WCSession) {}
