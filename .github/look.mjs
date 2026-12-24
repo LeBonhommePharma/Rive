@@ -91,6 +91,9 @@ for (const city of ["montreal", "sherbrooke", "trois-rivieres"]) {
   await say(`${city}, a stop and a line`, "board", "due", "map-hud");
   await shot(city);
 }
+await send("Page.navigate", { url: "http://localhost:8080/transit/?city=montreal&stop=STATION_M118" });
+await sleep(6000);
+await say("A link to a stop in Montréal", "board", "tool-status", "load-err");
 const before = problems.length;
 await send("Page.navigate", { url: "http://localhost:8080/transit/watch.html" });
 await sleep(2000);
