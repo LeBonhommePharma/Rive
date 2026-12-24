@@ -58,6 +58,14 @@ const STOPS = {
   x2: { lat: 46.7, lon: -71.32 },
   x3: { lat: 46.68, lon: -71.32 },
   x4: { lat: 46.7, lon: -71.29 },
+  // Seven hundred metres apart, and one bus calls at all three.
+  k1: { lat: 46.65, lon: -71.35 },
+  k2: { lat: 46.65, lon: -71.3408 },
+  k3: { lat: 46.65, lon: -71.3316 },
+  // From either of these two, that bus puts a rider at k6 in the same minute.
+  k4: { lat: 46.65, lon: -71.25 },
+  k5: { lat: 46.65, lon: -71.2451 },
+  k6: { lat: 46.65, lon: -71.2422 },
 };
 
 /** Calendars of the first season. The holiday takes weekday service off and puts Sunday's on. */
@@ -99,6 +107,7 @@ const TRIPS = [
   ...every(["09:00", "17:00", 60], (t) => ["L", 1, "Boucle", "week", `hub-a ${t(0)}, w2 ${t(6)}, n1 ${t(14)}, w2 ${t(22)}, hub-a ${t(28)}, s1 ${t(36)}`]),
   // From the same stop to the same stop twice in one trip, by two different roads.
   ...every(["09:00", "17:00", 60], (t) => ["8", 0, "Huit", "week", `x1 ${t(0)}, x2 ${t(6)}, x3 ${t(12)}, x1 ${t(20)}, x2 ${t(26)}, x4 ${t(32)}`]),
+  ...every(["06:20", "21:20", 30], (t) => ["10", 0, "Cap", "week", `k1 ${t(0)}, k2 ${t(2)}, k3 ${t(4)}, k4 ${t(20)}, k5 ${t(25)}`]),
   // A bus out of the garage, listed as a line. Nobody may get on.
   ["HLP", 0, "", "week", "w1 05:30 x, w2 05:36 x"],
   // More lines at one platform than any board had room for.
@@ -270,6 +279,7 @@ export function fixture() {
   const pairs = [
     ["w1", "e2"], ["w1", "n2"], ["w1", "s2"], ["w1", "n3"], ["w1", "o1"], ["w2", "e1"], ["hub", "n1"], ["hub-a", "s1"],
     ["e2", "w1"], ["n1", "s1"], ["w1", "quai"], ["lonely", "w1"], ["hub", "r2"], ["q1", "q2"], ["q1", "q3"], ["q2", "q3"], ["x1", "x2"],
+    ["k3", "k6"], ["k2", "k4"],
   ];
   const found = answers(
     { atlas, trips },

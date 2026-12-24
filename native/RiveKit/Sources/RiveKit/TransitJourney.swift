@@ -222,6 +222,7 @@ private final class JourneySearch {
 
     for round in 1...TransitSchedule.mostRides {
       if Task.isCancelled { return [] }
+      func walked(to stop: Int) -> Double { changes.last.map { $0[stop]!.meters } ?? access[stop]! }
       // Each pattern to look along, from the first of its stops where the rider can be.
       var queue = OrderedTable<Int>()
       for stop in ready.keys {
@@ -241,20 +242,25 @@ private final class JourneySearch {
               if minute < bestArrive[stop], minute < bestEnd {
                 bestArrive[stop] = minute
                 ride[stop] = Ride(pattern: number, board: aboard.from, alight: position, start: trip.start, run: trip.run, arrive: minute)
-                if let meters = egress[stop], minute + minutesOnFoot(meters) < bestEnd {
-                  bestEnd = minute + minutesOnFoot(meters)
-                  end = (stop, bestEnd)
+                if let meters = egress[stop] {
+                  let total = minute + minutesOnFoot(meters)
+                  // As soon by either stop: the one with less to walk.
+                  if total < bestEnd || (total == bestEnd && end.map { meters < egress[$0.stop]! } ?? false) {
+                    bestEnd = total
+                    end = (stop, total)
+                  }
                 }
               }
             }
             guard pattern.canBoard(at: position), let from = ready[stop] else { continue }
             if let aboard {
               let trip = trips[aboard.trip]
-              if from >= trip.start + pattern.runs[trip.run].leave[position] { continue }
+              if from > trip.start + pattern.runs[trip.run].leave[position] { continue }
             }
-            if let sooner = catchTrip(trips, of: pattern, at: position, ready: from), sooner != aboard?.trip {
-              aboard = (sooner, position)
-            }
+            guard let caught = catchTrip(trips, of: pattern, at: position, ready: from) else { continue }
+            // Of the stops where the same bus can be caught, the one the rider walks least to.
+            if let aboard, aboard.trip == caught, walked(to: stop) >= walked(to: pattern.stops[aboard.from]) { continue }
+            aboard = (caught, position)
           }
         }
       }
