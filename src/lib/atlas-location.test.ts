@@ -4,7 +4,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 import { applyPitch, invertPitch } from "../../public/Transit/buildings.js";
 import { MismatchedFiles, openNetwork } from "../../public/Transit/schedule.js";
-import { acceptRiderFix, emptyRiderStore, forgetInAppLocationGrant, cityAfterHereSample, escapeHtml } from "../../public/Transit/rive-kit.js";
+import { acceptRiderFix, emptyRiderStore, forgetInAppLocationGrant, cityAfterHereSample, CITY_VISITS, escapeHtml } from "../../public/Transit/rive-kit.js";
 
 type Fix = { coords: { longitude: number; latitude: number; accuracy: number }; timestamp: number };
 type Failure = { code: number };
@@ -54,7 +54,7 @@ function setup() {
   const noop = () => {};
   const context = vm.createContext({
     state, Date, applyPitch, invertPitch, innerWidth: 1024, innerHeight: 768,
-    acceptRiderFix, emptyRiderStore, forgetInAppLocationGrant, cityAfterHereSample,
+    acceptRiderFix, emptyRiderStore, forgetInAppLocationGrant, cityAfterHereSample, CITY_VISITS,
     window: { isSecureContext: true, addEventListener: (name: string, callback: () => void) => events.set(name, callback) },
     navigator: { geolocation: {
       getCurrentPosition: (success: Request["success"], error: Request["error"], options: PositionOptions) => requests.push({ success, error, options }),
@@ -433,11 +433,11 @@ test("atlas background replanning preserves the camera and destination search wh
     const app = setup();
     let fitted = 0;
     Object.assign(app.state, { net: {}, at: null });
-    const itineraries = haveTrip ? [{ minutes: 4, gap: 0, mix: "walk", legs: [] }] : [];
+    const itineraries = haveTrip ? [{ minutes: 4, gap: 0, leave: 720, arrive: 724, mix: "walk", legs: [] }] : [];
     Object.assign(app.element("trips"), { querySelectorAll: () => [] });
     Object.assign(app.context, {
       riderPoint: () => app.state.camera, currentClock: () => ({ now: 720 }), whenText: () => "à 12:00",
-      currentTrip: () => null,
+      currentTrip: () => null, letGoOfTrip: () => {}, showTime: String, formatRelative: String, frame: () => fitted++,
       planFromHere: () => itineraries, fitTrip: () => fitted++, tripMix: () => "walk",
       originDescription: () => "départ choisi", escapeHtml: (value: string) => value,
     });
@@ -555,18 +555,30 @@ test("atlas generated stop, route-count and place metadata use English with an E
   assert.doesNotMatch(poi, />lieu</);
 });
 
-test("atlas rendered trip cards show the fastest option and the actual gap in the selected language", () => {
+test("atlas rendered trip cards say when to leave, when each arrives, and how much later than the first, in the selected language", () => {
   const app = setup();
   Object.assign(app.element("trips"), { querySelectorAll: () => [] });
-  Object.assign(app.context, { escapeHtml, originDescription: () => "origin", tripMix: () => "walk" });
-  Object.assign(app.state, { at: null });
+  Object.assign(app.context, {
+    escapeHtml, originDescription: () => "origin", currentClock: () => ({ now: 720 }), whenText: () => "à 12:00",
+    showTime: (_: unknown, minutes: number) => `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`,
+    formatRelative: (wait: number) => `${wait} min`,
+  });
+  Object.assign(app.state, { at: null, dest: { name: "Target" } });
   const renderer = source.slice(source.indexOf("function renderTrips("), source.indexOf("function currentTrip("));
-  app.run(renderer + "state.trips = [{minutes: 5, gap: 0, legs: []}, {minutes: 8, gap: 3, legs: []}]; state.tripIndex = 0; renderTrips()");
-  assert.match(app.element("trips").innerHTML, /<div class="gap">Le plus vite<\/div>/);
-  assert.match(app.element("trips").innerHTML, /<div class="gap">\+3 min de plus<\/div>/);
+  const walk = (minutes: number, gap: number) => ({ id: "walk", minutes, gap, leave: 725, arrive: 720 + minutes, legs: [{ kind: "walk", minutes, meters: 300, start: 725 }] });
+  Object.assign(app.context, { trips: [walk(15, 0), walk(18, 3), { id: "road", other: true, minutes: 2, arrive: 722, leave: 720, legs: [{ kind: "road", minutes: 2, meters: 1200, start: 720 }] }] });
+  app.run(renderer + "state.trips = trips; state.tripIndex = 0; renderTrips()");
+  const html = () => app.element("trips").innerHTML;
+  assert.match(html(), /12:05 → 12:15<\/span><span class="trip-min">10 min</);
+  assert.match(html(), /<div class="gap">Arrive en premier · Pars dans 5 min<\/div>/);
+  assert.match(html(), /<div class="gap">Arrive 3 min plus tard · Pars dans 5 min<\/div>/);
+  // A car is another way to go: named after the trips, never the measure of how late they are.
+  assert.ok(html().indexOf("Autrement") > html().indexOf("plus tard"));
+  assert.ok(html().indexOf("En auto") > html().indexOf("Autrement"));
   app.state.locale = "en";
   app.run("renderTrips()");
-  assert.match(app.element("trips").innerHTML, /<div class="gap">Fastest<\/div>/);
-  assert.match(app.element("trips").innerHTML, /<div class="gap">\+3 min longer<\/div>/);
-  assert.doesNotMatch(app.element("trips").innerHTML, /Le plus vite|min de plus/);
+  assert.match(html(), /<div class="gap">Arrives first · Leave in 5 min<\/div>/);
+  assert.match(html(), /<div class="gap">Arrives 3 min later · Leave in 5 min<\/div>/);
+  assert.match(html(), /By car/);
+  assert.doesNotMatch(html(), /Arrive en premier|plus tard|Pars|Autrement|Marche|jusqu/);
 });

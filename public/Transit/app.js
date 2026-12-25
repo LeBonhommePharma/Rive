@@ -305,8 +305,10 @@ function searchMatchScore(query, queryTokens, fields) {
   const candidates = [...new Set(normalized.flatMap(searchTokens))];
   let matched = 0;
   let similarity = 0;
-  for (const token of queryTokens) {
-    const best = Math.max(0, ...candidates.map((candidate) => searchSimilarity(token, candidate)));
+  for (const [i, token] of queryTokens.entries()) {
+    // The last word is still being typed: "uni" is on its way to "Université", "80" to "807".
+    const typing = i === queryTokens.length - 1;
+    const best = Math.max(0, ...candidates.map((candidate) => (typing && candidate !== token && candidate.startsWith(token) ? 0.86 : searchSimilarity(token, candidate))));
     if (best > 0) {
       matched += 1;
       similarity += best;
@@ -355,11 +357,14 @@ function searchPlaces(atlas, query, limit = 7) {
   const tokens = (queryTokens.length ? queryTokens : withoutIntent.length ? withoutIntent : allTokens).slice(0, 8);
   if (!q || !tokens.length) return [];
   const hits = [];
+  // Digits are a line, or the whole number on a stop's pole: "80" is not the start of stop 8002.
+  const digits = /^\d+$/.test(q);
   const pool = atlas === state.atlas ? liveStops() : atlas.stops;
   for (const stop of pool) {
     if (stop.kind === 2) continue;
     if (!stop.temporary && !stopHasService(stop)) continue;
-    const relevance = searchMatchScore(q, tokens, [stop.name, stop.code, stop.agencyId, ...(stop.aliases || [])]);
+    const code = digits && !searchTokens(String(stop.code ?? "")).includes(q) ? null : stop.code;
+    const relevance = searchMatchScore(q, tokens, [stop.name, code, stop.agencyId, ...(stop.aliases || [])]);
     if (!relevance) continue;
     const importance = searchStopImportance(stop);
     const codeBoost = fold(stop.code) === q ? 48 : 0;
@@ -653,36 +658,57 @@ function dressJourney(journey, clock) {
     const between = journey.legs[i - 1]?.kind === "transit" && journey.legs[i + 1]?.kind === "transit";
     if (!between) return walk;
     const here = atlasText("Correspondance au même arrêt", "Change at the same stop");
-    return { ...walk, label: leg.from.stopId === leg.to.stopId ? here : `${atlasText("Correspondance", "Change")} · ${walk.label}` };
+    return { ...walk, change: true, label: leg.from.stopId === leg.to.stopId ? here : `${atlasText("Correspondance", "Change")} · ${walk.label}` };
   });
-  return { ...journey, legs };
+  timeLegs(legs);
+  return { ...journey, leave: legs[0].start, legs };
 }
 
+/** When each leg begins and ends. The walk to the first stop begins as late as it can: nobody waits at a pole for it. */
+function timeLegs(legs) {
+  const first = legs.findIndex((leg) => leg.kind === "transit");
+  let at = first > 0 ? legs[first].depart - legs[0].minutes : 0;
+  for (const leg of legs) {
+    leg.start = leg.kind === "transit" ? leg.depart : at;
+    leg.end = leg.kind === "transit" ? leg.arrive : at + leg.minutes;
+    at = leg.end;
+  }
+}
+
+/**
+ * Ways to get there, in the order the page shows them. First what the page is
+ * for: the agencies' trips, and going on foot, soonest there first. A bike or a
+ * car comes after them, as another way to go. It is an estimate as the crow
+ * flies, so it is no measure of how late a bus is, and never the first answer.
+ */
 function planFromHere(from, destStop, clock) {
   if (!state.net || !from || !destStop) return [];
   const { now } = clock;
   const to = { lon: destStop.lon, lat: destStop.lat, name: destStop.name, label: destStop.name, stopId: destStop.id };
   const found = findJourneys(state.net, { from, to, clock, isClosed: closedStops() }).map((journey) => dressJourney(journey, clock));
-  const byOneself = (kind, mix, minutes, meters) => {
-    found.push({
+  const others = [];
+  const byOneself = (list, kind, mix, minutes, meters) => {
+    list.push({
       id: kind,
       minutes,
       walkMeters: kind === "walk" ? Math.round(meters) : 0,
       depart: now,
+      leave: now,
       arrive: now + minutes,
       mix,
-      legs: [ownLeg(kind, minutes, meters, from, to)],
+      other: list === others,
+      legs: [{ ...ownLeg(kind, minutes, meters, from, to), start: now, end: now + minutes }],
     });
   };
   const walkM = haversineMeters(from, destStop);
   const walkMin = walkMinutes(walkM);
   if (walkM <= 2800 && walkMin > 0) {
-    byOneself("walk", "marche", walkMin, walkM);
-    byOneself("bike", "vélo", bikeMinutes(walkM), walkM);
+    byOneself(found, "walk", "marche", walkMin, walkM);
+    byOneself(others, "bike", "vélo", bikeMinutes(walkM), walkM);
   }
   const roadMin = roadMinutes(walkM);
-  if (walkM >= 500 && walkM < 200000 && roadMin > 0 && roadMin !== walkMin) byOneself("road", "auto", roadMin, walkM);
-  return annotateTimeGaps(rankByDoorToDoor(found).slice(0, 8));
+  if (walkM >= 500 && walkM < 200000 && roadMin > 0 && roadMin !== walkMin) byOneself(others, "road", "auto", roadMin, walkM);
+  return [...annotateTimeGaps(rankByDoorToDoor(found).slice(0, 8)), ...rankByDoorToDoor(others)];
 }
 
 /** What a rider calls a line. An agency may file each variant, and each season, under an id of its own. */
@@ -806,7 +832,8 @@ function originDescription(start = startPoint()) {
   if (start && start === state.stop) return `${atlasText("l’arrêt", "the stop")} ${escapeHtml(start.name)}`;
   if (state.here?.source === "gps") return atlasText("ta dernière position reçue", "your last received location");
   if (state.here?.source === "manual") return atlasText("ton départ choisi", "your chosen starting point");
-  return atlasText("le centre de la carte par défaut", "the default map centre");
+  const name = escapeHtml(centrePlace());
+  return atlasText(`le centre de ${name}, par défaut`, `${name} city centre, by default`);
 }
 
 function boardPoint() {
@@ -1114,10 +1141,19 @@ function sheetHasAnswer() {
   return ["board", "due", "trips"].some((id) => document.getElementById(id)?.hidden === false);
 }
 
-function bumpSheet() {
+/** Opens the sheet. Tall is for typing; an answer leaves half the phone to the map that shows it. */
+function bumpSheet(tall = true) {
   setSheetOpen(true);
-  setSheetTall(true);
+  setSheetTall(tall);
   armSheetIdle();
+}
+
+/** One size up or down: folded, half, tall. */
+function stepSheet(up) {
+  const tall = document.getElementById("sheet").classList.contains("tall");
+  if (up) bumpSheet(state.sheetOpen);
+  else if (tall) bumpSheet(false);
+  else minimizeSheet();
 }
 
 function minimizeSheet() {
@@ -1136,6 +1172,14 @@ function paintMapHud() {
     return;
   }
   hud.hidden = false;
+  const trip = currentTrip();
+  if (trip && state.dest && !stopLookedAt) {
+    const ride = trip.legs.find((leg) => leg.kind === "transit");
+    setHtml(hud, `<div class="hud-title">${atlasText("Vers", "To")} ${escapeHtml(state.dest.name)}</div>
+    <div class="hud-due">${escapeHtml(tripWindow(trip))}</div>
+    ${ride ? `<div class="hud-trip">${escapeHtml(rideStart(ride))}</div>` : ""}`);
+    return;
+  }
   const stop = state.stop || (state.atlas && riderPoint() ? nearbyStops(liveStops(), riderPoint(), 400, 1)[0] : null);
   let dueLine = atlasText("Touche un arrêt sur la carte.", "Tap a stop on the map.");
   if (stop && state.net) {
@@ -1150,12 +1194,12 @@ function paintMapHud() {
     : state.dest
       ? `${atlasText("Vers", "To")} ${state.dest.name}`
       : atlasText("Carte", "Map");
-  const trip = currentTrip();
-  const extra = trip ? `${trip.minutes} min · ${tripMix(trip)}` : "";
   setHtml(hud, `<div class="hud-title">${escapeHtml(title)}</div>
-    <div class="hud-due">${escapeHtml(dueLine)}</div>
-    ${extra ? `<div class="hud-trip">${escapeHtml(extra)}</div>` : ""}`);
+    <div class="hud-due">${escapeHtml(dueLine)}</div>`);
 }
+
+/** Whether the folded page shows the stop the rider touched on the map, rather than the trip. */
+let stopLookedAt = false;
 
 function inspectMapPoint(cx, cy) {
   if (!state.atlas) return;
@@ -1185,16 +1229,26 @@ function inspectMapPoint(cx, cy) {
   }
   const origin = riderPoint();
   state.stop = { ...best, meters: origin ? Math.round(haversineMeters(origin, best) * 10) / 10 : undefined };
+  stopLookedAt = true;
+  startMoved();
   paintMapHud();
   renderLines();
   if (state.routeId) renderDue();
   requestDraw();
 }
 
+/** Night is the page's own theme. Whoever picks the other one finds it again next time. */
+const THEME_KEY = "rive.theme";
+function keptTheme() {
+  try {
+    return localStorage.getItem(THEME_KEY) === "day" ? "day" : "night";
+  } catch {
+    return "night";
+  }
+}
+
 function applyTheme(mode) {
-  const hour = new Date().getHours();
-  const auto = hour >= 7 && hour < 19 ? "day" : "night";
-  state.theme = mode || auto;
+  state.theme = mode || keptTheme();
   document.documentElement.classList.toggle("day", state.theme === "day");
   document.documentElement.classList.toggle("night", state.theme === "night");
   const btn = document.getElementById("theme");
@@ -1223,6 +1277,13 @@ async function loadPois() {
     state.pois = [];
     state.searchPois = [];
   }
+}
+
+/** An example of a destination, from the city on screen. */
+function paintPlaceholder() {
+  const dest = document.getElementById("dest");
+  const known = [...state.searchPois].sort((a, b) => b.popularity - a.popularity)[0];
+  if (dest && known) dest.placeholder = `${known.name}…`;
 }
 
 function paintCityButtons() {
@@ -1257,6 +1318,14 @@ function renderCityChips(cities) {
 
 function applyVisit(visit) {
   if (!visit || !Number.isFinite(visit.lon) || !Number.isFinite(visit.lat)) return;
+  // A default start is the middle of what the rider picked, not of the city beside it.
+  if (!state.here || state.here.source === "map") {
+    state.here = { lon: visit.lon, lat: visit.lat, source: "map" };
+    startMoved();
+    renderNearby();
+    renderLines();
+    renderBikes();
+  }
   state.userMoved = false;
   paintHereButton();
   paintPanCityHint();
@@ -1513,7 +1582,7 @@ async function bringCity(load, cache) {
   const chosen = state.net?.routes.get(state.routeId);
   const start = startPoint();
   const arriving = city !== state.city || !state.atlas;
-  if (arriving) clearSelection();
+  if (arriving) clearSelection(true);
   prepareAtlas(atlas);
   state.city = city;
   state.atlas = atlas;
@@ -1555,13 +1624,20 @@ async function bringCity(load, cache) {
   paintPanCityHint();
   requestDraw();
   scheduleBuildings();
+  if (state.destQuery) renderDestHits();
+  if (state.query) renderHits();
   loadSurroundings(city);
   return true;
 }
 
 /** What comes with a city beside its schedule, which waits for none of it. */
 async function loadSurroundings(city) {
-  await Promise.allSettled([loadPois(), loadRealtime(), loadBikes()]);
+  const places = loadPois().then(() => {
+    if (city !== state.city) return;
+    paintPlaceholder();
+    openLinked();
+  });
+  await Promise.allSettled([places, loadRealtime(), loadBikes()]);
   if (city !== state.city) return;
   scheduleWeather();
   renderNearby();
@@ -1584,6 +1660,7 @@ function closeTrips() {
   state.dest = null;
   state.trips = [];
   state.tripIndex = 0;
+  plannedFor = null;
   document.getElementById("trips").hidden = true;
 }
 
@@ -1606,11 +1683,11 @@ function renderHits() {
   const box = document.getElementById("hits");
   if (!box) return;
   if (!state.atlas || state.query.trim().length < 1) {
-    box.innerHTML = "";
+    box.innerHTML = state.query.trim() ? waitingHtml() : "";
     return;
   }
   const hits = searchPlaces(state.atlas, state.query);
-  box.innerHTML = hits.length ? hits.map(searchHitHtml).join("") : emptySearchHtml();
+  box.innerHTML = hits.length ? hits.map(searchHitHtml).join("") : emptySearchHtml(state.query);
   box.querySelectorAll("button").forEach((btn) => {
     btn.onclick = () => selectSearchHit(hits[Number(btn.dataset.index)] || null, false);
   });
@@ -1619,18 +1696,26 @@ function renderHits() {
 function renderDestHits() {
   const box = document.getElementById("dest-hits");
   if (!box) return;
-  if (!state.atlas || state.destQuery.trim().length < 1) {
-    box.innerHTML = "";
+  // The field that names the chosen destination is no search.
+  if (state.dest || !state.atlas || state.destQuery.trim().length < 1) {
+    box.innerHTML = !state.dest && state.destQuery.trim() ? waitingHtml() : "";
     return;
   }
   const hits = searchPlaces(state.atlas, state.destQuery);
-  box.innerHTML = hits.length ? hits.map(searchHitHtml).join("") : emptySearchHtml();
+  box.innerHTML = hits.length ? hits.map(searchHitHtml).join("") : emptySearchHtml(state.destQuery);
   box.querySelectorAll("button").forEach((btn) => {
     btn.onclick = () => selectSearchHit(hits[Number(btn.dataset.index)] || null, true);
   });
 }
 
-function emptySearchHtml() {
+/** The rider can type before the schedule is here. The page says that it heard. */
+function waitingHtml() {
+  return `<li class="search-empty" role="status">${atlasText("Chargement des horaires…", "Loading schedules…")}</li>`;
+}
+
+function emptySearchHtml(query) {
+  // One letter says nothing yet, so there is nothing to have missed.
+  if (/^\p{L}?$/u.test(query.trim())) return "";
   const message = String(state.locale || "fr").startsWith("fr")
     ? "Aucun résultat dans ce réseau. Essaie un arrêt, un lieu ou un numéro de ligne."
     : "No results in this network. Try a stop, a place or a route number.";
@@ -1653,28 +1738,40 @@ function searchHitHtml(hit, index) {
     return `<li><button type="button" data-index="${index}"><span>${escapeHtml(hit.poi.name)}</span><span class="meta">${escapeHtml(hit.poi.category || atlasText("lieu", "place"))}</span></button></li>`;
   }
   const route = hit.route;
-  return `<li><button type="button" data-index="${index}"><span>${escapeHtml(route.shortName)} · ${escapeHtml(route.longName || route.agencyName)}</span><span class="meta">${atlasText("ligne", "route")}${route.agencyId ? ` · ${escapeHtml(route.agencyId)}` : ""}</span></button></li>`;
+  // RTC and others file the number again as the long name. Where the line goes says more.
+  const ends = [...new Set((route.dirs || []).map((dir) => dir.headsign).filter(Boolean))].slice(0, 2).join(" / ");
+  const about = route.longName && route.longName !== route.shortName ? route.longName : ends || route.agencyName;
+  return `<li><button type="button" data-index="${index}"><span>${escapeHtml(route.shortName)}${about ? ` · ${escapeHtml(about)}` : ""}</span><span class="meta">${atlasText("ligne", "route")}${route.agencyId ? ` · ${escapeHtml(route.agencyId)}` : ""}</span></button></li>`;
 }
 
 function selectSearchHit(hit, destination) {
   if (!hit) return;
   if (hit.kind === "stop") {
     if (destination) pickDest(hit.stop);
-    else openStop(hit.stop);
+    else {
+      clearField("q"); // the board carries the stop's name from here on
+      openStop(hit.stop);
+    }
     return;
   }
   if (hit.kind === "route") {
+    // A line is nowhere to go to. It shows its departures, and the field is free for a place.
+    if (destination) clearField("dest");
+    else clearField("q");
     state.routeId = hit.route.id;
     renderLines();
     renderDue();
+    bumpSheet(false);
+    reveal("due");
     return;
   }
-  const point = { id: `poi:${hit.poi.id}`, name: hit.poi.name, lon: hit.poi.lon, lat: hit.poi.lat, routes: [], kind: 0 };
+  const point = poiPlace(hit.poi);
   if (destination) {
     pickDest(point);
     return;
   }
   const nearest = nearbyStops(liveStops(), point, 900, 1)[0];
+  clearField("q");
   if (nearest) openStop(nearest);
   else applyHere(point.lon, point.lat, "manual", Date.now(), true);
 }
@@ -1745,16 +1842,126 @@ function renderDue() {
   setHtml(box, `${notice}${title}<p class="lead">${when[0].toUpperCase()}${when.slice(1)}${atlasText(`, près de ${near}. Horaires officiels.`, `, near ${near}. Official schedules.`)}</p>${rows.join("")}`);
 }
 
-function pickDest(destStop) {
+function pickDest(destStop, linked = false) {
   if (!destStop) return;
+  const first = !state.dest;
+  // The open stop stands in for a start. It cannot be both ends of the trip.
+  if (state.stop && state.stop.id === destStop.id) closeBoard();
+  if (state.navigating) letGoOfTrip();
   state.dest = destStop;
   state.destQuery = destStop.name;
+  clearTimeout(searchTick);
   const destInput = document.getElementById("dest");
-  if (destInput) destInput.value = destStop.name;
+  if (destInput) {
+    destInput.value = destStop.name;
+    destInput.blur?.(); // a phone puts its keyboard away
+  }
   const destHits = document.getElementById("dest-hits");
   if (destHits) destHits.innerHTML = "";
   renderLines();
   openPlan(destStop);
+  document.getElementById("sheet-body").scrollTop = 0;
+  if (!linked) document.getElementById("trips").focus({ preventScroll: true });
+  syncUrl(first && !linked);
+}
+
+/** The field no longer names the destination, so the page stops answering for it. */
+function leaveDest() {
+  if (!state.dest) return;
+  if (state.navigating) letGoOfTrip();
+  closeTrips();
+  renderLines();
+  paintMapHud();
+  syncUrl();
+  requestDraw();
+}
+
+/** A trip under way ends here: nothing follows it any more. */
+function letGoOfTrip() {
+  state.navigating = false;
+  if (watched === "trip") {
+    watched = "";
+    broadcastPulse(livePulseEnd());
+  }
+  paintNav();
+}
+
+/** Empties one of the two search fields, and lets go of what it had found. */
+function clearField(id) {
+  const input = document.getElementById(id);
+  input.value = "";
+  clearTimeout(searchTick);
+  if (id === "dest") {
+    state.destQuery = "";
+    leaveDest();
+    renderDestHits();
+  } else {
+    state.query = "";
+    renderHits();
+  }
+}
+
+function closeBoard() {
+  state.stop = null;
+  stopLookedAt = false;
+  document.getElementById("board").hidden = true;
+  if (watched === "board") {
+    watched = "";
+    broadcastPulse(livePulseEnd());
+  }
+  startMoved();
+  renderLines();
+  if (state.routeId) renderDue();
+  syncUrl();
+  requestDraw();
+}
+
+/** The stop that stands in for a start has changed. The page says so, and a trip on show starts there. */
+function startMoved() {
+  paintGeoAsk();
+  if (state.dest && !state.navigating) openPlan(state.dest, true);
+}
+
+function reveal(id) {
+  document.getElementById(id)?.scrollIntoView?.({ block: "start", behavior: prefersReducedMotion() ? "auto" : "smooth" });
+}
+
+/**
+ * The address says what the page shows: the city, the open stop, the destination.
+ * A reload, a shared link and the Back button all read it. `step` leaves the
+ * page as it was one step back.
+ */
+function syncUrl(step = false) {
+  const query = new URLSearchParams({ city: state.visitId || state.city });
+  if (state.stop && document.getElementById("board").hidden === false) query.set("stop", state.stop.id);
+  if (state.dest) query.set("to", state.dest.id);
+  try {
+    history[step ? "pushState" : "replaceState"](null, "", `?${query}`);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** What an address asks for that is not open yet. A place comes later than the stops. */
+let linked = { city: "", stop: null, to: null };
+function openLinked() {
+  // Its ids mean something in its own city only.
+  if (!state.atlas || (linked.city && linked.city !== state.city)) return;
+  const called = (id) => findStop(id) || state.atlas.stops.find((stop) => stop.code === id);
+  // The rider may have opened or typed something else while the schedule was on its way.
+  const stop = linked.stop && !state.stop && called(linked.stop);
+  linked.stop = null;
+  if (stop) openStop(stop);
+  if (!linked.to) return;
+  const poi = state.searchPois.find((place) => `poi:${place.id}` === linked.to);
+  const to = poi ? poiPlace(poi) : called(linked.to);
+  if (!to) return;
+  linked.to = null;
+  if (!state.dest && !state.destQuery) pickDest(to, true);
+}
+
+function poiPlace(poi) {
+  return { id: `poi:${poi.id}`, name: poi.name, lon: poi.lon, lat: poi.lat, routes: [], kind: 0 };
 }
 
 function renderNearby() {
@@ -2027,12 +2234,12 @@ function toolStatus(message, kind) {
 const LOCATION_COPY = {
   fr: {
     locate: "Me localiser", recenter: "Me recentrer", retry: "Réessayer", searching: "Recherche de ta position…",
-    selectingTitle: "Choisis ton point de départ", ready: "Position reçue", manualTitle: "Départ choisi sur la carte", idleTitle: "D’où pars-tu ?",
+    selectingTitle: "Choisis ton point de départ", ready: "Position reçue", manualTitle: "Départ choisi sur la carte", gpsTitle: "Ma position",
     selectingMessage: "Déplace la carte sous le repère, puis confirme ce point de départ.",
     searchingMessage: "Autorise la position si ton navigateur te le demande. Tu peux annuler à tout moment.",
-    readyMessage: "Le point plein indique la position reçue de ton appareil.", accuracy: "Précision annoncée : environ",
-    manualMessage: "Le carré indique ton départ choisi. Tu peux calculer un trajet sans partager ta position.",
-    idleMessage: "Localise-toi en un geste, ou choisis un départ. Pour l’instant, les horaires partent du centre par défaut.",
+    readyMessage: "Reçue de ton appareil.", accuracy: "Précision : environ",
+    manualMessage: "Le carré sur la carte.", stopMessage: "L’arrêt ouvert sert de départ.",
+    idleMessage: "Départ par défaut, pas ta position.",
     keepGps: "Ta dernière position reçue reste affichée.", keepManual: "Ton départ choisi est conservé.", defaultMessage: "Le centre par défaut n’est pas ta position.",
     change: "Changer le départ", choose: "Choisir sur la carte", confirm: "Confirmer ce point de départ", retryLocation: "Réessayer la localisation",
     cancel: "Annuler la recherche", cancelPick: "Annuler le choix", confirmHint: "Utiliser le point sous le repère comme départ", locateHint: "Recevoir la position de ton appareil",
@@ -2046,12 +2253,12 @@ const LOCATION_COPY = {
   },
   en: {
     locate: "Locate me", recenter: "Recenter on me", retry: "Try again", searching: "Finding your location…",
-    selectingTitle: "Choose your starting point", ready: "Location received", manualTitle: "Starting point chosen on the map", idleTitle: "Where are you starting?",
+    selectingTitle: "Choose your starting point", ready: "Location received", manualTitle: "Starting point chosen on the map", gpsTitle: "My location",
     selectingMessage: "Move the map beneath the crosshair, then confirm your starting point.",
     searchingMessage: "Allow location access if your browser asks. You can cancel at any time.",
-    readyMessage: "The filled dot shows the location received from your device.", accuracy: "Reported accuracy: about",
-    manualMessage: "The square marks your chosen starting point. You can plan a trip without sharing your location.",
-    idleMessage: "Find your location in one tap, or choose a starting point. For now, departures use the default map centre.",
+    readyMessage: "Received from your device.", accuracy: "Accuracy: about",
+    manualMessage: "The square on the map.", stopMessage: "The open stop is your starting point.",
+    idleMessage: "Default start, not your location.",
     keepGps: "Your last received location stays on the map.", keepManual: "Your chosen starting point is kept.", defaultMessage: "The default centre is not your location.",
     change: "Change starting point", choose: "Choose on the map", confirm: "Confirm this starting point", retryLocation: "Try location again",
     cancel: "Cancel search", cancelPick: "Cancel selection", confirmHint: "Use the point beneath the crosshair as your starting point", locateHint: "Get the location from your device",
@@ -2064,6 +2271,12 @@ const LOCATION_COPY = {
     unavailable: ["Your device is not providing a location", "Even after you allow access, the browser may receive no location. Check Wi-Fi and Location Services, or choose your starting point."],
   },
 };
+
+/** The place whose middle stands in for a start nobody has given: the city on screen, or the district picked in it. */
+function centrePlace() {
+  const visit = CITY_VISITS.find((item) => item.id === state.visitId);
+  return visit ? visit.label : state.cityNames?.[state.city] || state.city;
+}
 
 function locationCopy() {
   return LOCATION_COPY[String(state.locale || "fr").startsWith("fr") ? "fr" : "en"];
@@ -2091,12 +2304,15 @@ function paintGeoAsk() {
   const mapCancel = document.getElementById("geo-map-cancel");
   const help = document.getElementById("geo-help");
   const accuracy = Number.isFinite(state.here?.accuracy) ? ` ${copy.accuracy} ${formatMeters(state.here.accuracy)}.` : "";
+  // The same start as the trips have: see startPoint().
+  const opened = !gps && !manual && state.stop ? state.stop : null;
   if (title) title.textContent = state.selectingOrigin ? copy.selectingTitle
-    : searching ? copy.searching : failure ? failure.title : gps ? copy.ready : manual ? copy.manualTitle : copy.idleTitle;
+    : searching ? copy.searching : failure ? failure.title : gps ? copy.gpsTitle : manual ? copy.manualTitle
+      : opened ? opened.name : atlasText(`Centre de ${centrePlace()}`, `${centrePlace()} city centre`);
   if (message) message.textContent = state.selectingOrigin ? copy.selectingMessage
     : searching ? copy.searchingMessage
       : failure ? `${failure.message} ${gps ? copy.keepGps : manual ? copy.keepManual : copy.defaultMessage}`
-        : gps ? `${copy.readyMessage}${accuracy}` : manual ? copy.manualMessage : copy.idleMessage;
+        : gps ? accuracy.trim() || copy.readyMessage : manual ? copy.manualMessage : opened ? copy.stopMessage : copy.idleMessage;
   if (locateButton) {
     locateButton.textContent = searching ? copy.searching : failure ? copy.retry : gps ? copy.recenter : copy.locate;
     locateButton.disabled = searching;
@@ -2302,25 +2518,48 @@ function tripLine(trip) {
   return coords;
 }
 
-function fitTrip(trip) {
-  const coords = tripLine(trip);
-  if (!coords.length) return;
-  let minLon = coords[0][0];
-  let maxLon = coords[0][0];
-  let minLat = coords[0][1];
-  let maxLat = coords[0][1];
-  for (const [lon, lat] of coords) {
-    if (lon < minLon) minLon = lon;
-    if (lon > maxLon) maxLon = lon;
-    if (lat < minLat) minLat = lat;
-    if (lat > maxLat) maxLat = lat;
+/** The part of the map that nothing covers, as { x, y, w, h } on the screen. */
+function openMap() {
+  const all = { x: 0, y: 0, w: innerWidth, h: innerHeight };
+  const sheet = document.getElementById("sheet");
+  if (!sheet?.getBoundingClientRect) return all;
+  // A sheet on its way to another size is measured where it is going.
+  const moving = sheet.style.transition;
+  sheet.style.transition = "none";
+  const box = sheet.getBoundingClientRect();
+  sheet.style.transition = moving;
+  const top = document.querySelector(".cities")?.getBoundingClientRect().bottom ?? 0;
+  // The same width as in the stylesheet: below it the sheet lies at the foot of the page, above it at the side.
+  const free = matchMedia("(max-width: 640px)").matches
+    ? { x: 0, y: top, w: innerWidth, h: box.top - top }
+    : { x: box.right, y: top, w: innerWidth - box.right, h: innerHeight - top };
+  return free.w > 0 && free.h > 0 ? free : all;
+}
+
+/** Brings these points into the open part of the map, as large as they fit there and no closer than `closest`. */
+function frame(points, closest = 15.2) {
+  if (!points.length) return;
+  let [west, south] = points[0];
+  let [east, north] = points[0];
+  for (const [lon, lat] of points) {
+    west = Math.min(west, lon);
+    east = Math.max(east, lon);
+    south = Math.min(south, lat);
+    north = Math.max(north, lat);
   }
-  const span = Math.max(maxLon - minLon, maxLat - minLat);
-  flyTo({
-    lon: (minLon + maxLon) / 2,
-    lat: (minLat + maxLat) / 2,
-    zoom: span < 0.008 ? 14.6 : span < 0.02 ? 13.8 : span < 0.05 ? 12.8 : 12.2,
-  });
+  const { x, y, w, h } = openMap();
+  const middle = { lon: (west + east) / 2, lat: (south + north) / 2, zoom: 0, pitch: 0 };
+  const [left, foot] = worldToScreen(west, south, middle, innerWidth, innerHeight);
+  const [right, head] = worldToScreen(east, north, middle, innerWidth, innerHeight);
+  const fits = (room, size) => (size > 0 ? Math.log2((room * 0.8) / size) : Infinity);
+  middle.zoom = Math.min(closest, Math.max(MIN_ZOOM, Math.min(fits(w, right - left), fits(h, foot - head))));
+  // The camera looks at the centre of the whole screen, so it aims as far to the other side of the open part's centre.
+  const { lon, lat } = screenToWorld(innerWidth - (x + w / 2), innerHeight - (y + h / 2), middle, innerWidth, innerHeight);
+  flyTo({ lon, lat, zoom: middle.zoom });
+}
+
+function fitTrip(trip) {
+  frame(tripLine(trip));
 }
 
 function renderTrips(quiet = false) {
@@ -2335,47 +2574,20 @@ function renderTrips(quiet = false) {
   }
   box.hidden = false;
   const destName = state.dest?.name || "";
+  const shown = state.trips.map((trip, i) => ({ trip, i }));
+  const main = shown.filter(({ trip }) => !trip.other);
+  const others = shown.filter(({ trip }) => trip.other);
+  const rides = main.some(({ trip }) => tripRides(trip).length > 0);
+  const cards = (list) => list.map(({ trip, i }) => tripCard(trip, i, destName)).join("");
   box.innerHTML =
-    `<h2>${atlasText("Vers", "To")} ${escapeHtml(destName)}</h2><p class="lead">${atlasText("Départ", "Starting")} ${state.at === null ? "" : `${whenText(currentClock())} `}${atlasText("depuis", "from")} ${originDescription()}.</p>` +
-    state.trips
-      .map((trip, i) => {
-        const on = i === state.tripIndex ? " on" : "";
-        const mix = tripMix(trip);
-        const gap = trip.gap > 0 ? `+${trip.gap} ${atlasText("min de plus", "min longer")}` : atlasText("Le plus vite", "Fastest");
-        const legs = (trip.legs || [])
-          .map((leg) => {
-            if (leg.kind === "walk" || leg.kind === "bike" || leg.kind === "road") {
-              const tag = leg.kind === "bike" ? atlasText("vélo", "bike") : leg.kind === "road" ? atlasText("auto", "car") : atlasText("à pied", "walk");
-              return `<div class="row"><span class="badge access">${tag}</span><div>${escapeHtml(leg.label || "")}</div></div>`;
-            }
-            return `<div class="row">
-              <span class="badge" style="background:${safeColor(leg.color)};color:${safeColor(leg.textColor, "#ffffff")}">${escapeHtml(leg.shortName)}</span>
-              <div>
-                <div>${escapeHtml(leg.headsign)}</div>
-                <div class="times">${leg.clocks.join("  →  ")}</div>
-              </div>
-            </div>`;
-          })
-          .join("");
-        return `<article class="trip${on}" data-i="${i}">
-          <button type="button" class="trip-pick" data-i="${i}">
-            <div class="wait">${trip.minutes} min · ${escapeHtml(mix)}</div>
-            <div class="gap">${escapeHtml(gap)}</div>
-            ${legs}
-          </button>
-          ${i === state.tripIndex ? atlasText(`<button type="button" class="go" data-go="${i}">Aller</button>`, `<button type="button" class="go" data-go="${i}">Go</button>`) : ""}
-        </article>`;
-      })
-      .join("");
+    `<h2 class="sr-only">${atlasText("Vers", "To")} ${escapeHtml(destName)}</h2><p class="${state.at === null ? "sr-only" : "lead"}">${atlasText("Départ", "Starting")} ${state.at === null ? "" : `${whenText(currentClock())} `}${atlasText("depuis", "from")} ${originDescription()}.</p>` +
+    (rides ? "" : `<p class="no-ride" role="status">${noRideText()}</p>`) +
+    cards(main) +
+    (others.length ? `<h3 class="other-ways">${atlasText("Autrement", "Other ways")}</h3>${cards(others)}` : "");
   box.querySelectorAll(".trip-pick").forEach((btn) => {
     btn.onclick = () => {
       state.tripIndex = Number(btn.dataset.i);
-      if (watched === "trip") {
-        watched = "";
-        broadcastPulse(livePulseEnd());
-      }
-      state.navigating = false;
-      paintNav();
+      letGoOfTrip();
       renderTrips();
       const trip = state.trips[state.tripIndex];
       if (trip) fitTrip(trip);
@@ -2390,13 +2602,105 @@ function renderTrips(quiet = false) {
   });
 }
 
+function tripRides(trip) {
+  return (trip.legs || []).filter((leg) => leg.kind === "transit");
+}
+
+/** No agency goes there at that time. The rider is told, not handed a walk or a car as if it were the answer. */
+function noRideText() {
+  const when = whenText(currentClock());
+  return atlasText(
+    `Aucun trajet en transport en commun ${when}. L’heure se change en haut de la fiche.`,
+    `No public transit trip ${when}. You can change the time at the top of the panel.`,
+  );
+}
+
+/** "08:12 → 08:40 · 28 min": when to leave, when one is there, and how long that is. */
+function tripWindow(trip) {
+  const clock = currentClock();
+  return `${showTime(clock, trip.leave)} → ${showTime(clock, trip.arrive)} · ${trip.arrive - trip.leave} min`;
+}
+
+/** "805 à 08:20, T. D'Youville": the bus to be at the stop for. */
+function rideStart(leg) {
+  const time = showTime(currentClock(), leg.depart);
+  return `${leg.shortName} ${atlasText("à", "at")} ${time}${leg.from?.name ? `, ${leg.from.name}` : ""}`;
+}
+
+const WALK_ICON =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8.8" cy="2.6" r="1.4" fill="currentColor"/><path d="M8.4 5.2 7.4 9l2.4 2 .7 3.4M7.4 9l-1.6 5.4M8.4 5.2 5.6 6.8l-.5 2.2M8.4 5.2l1.8 2.2 2 .5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function lineBadge(leg) {
+  return `<span class="badge" style="background:${safeColor(leg.color)};color:${safeColor(leg.textColor, "#ffffff")}">${escapeHtml(leg.shortName)}</span>`;
+}
+
+/** The whole trip in one row: on foot, line, on foot. */
+function tripStrip(trip) {
+  return (trip.legs || [])
+    .filter((leg) => leg.minutes > 0 || leg.kind === "transit")
+    .map((leg) => leg.kind === "transit"
+      ? lineBadge(leg)
+      : `<span class="foot">${WALK_ICON}<span class="sr-only">${atlasText("à pied", "walk")} </span>${leg.minutes}<span class="sr-only"> min</span></span>`)
+    .join('<span class="then" aria-hidden="true">›</span>');
+}
+
+/** One way to get there. Every card says when to leave and when one arrives; the picked one says each step. */
+function tripCard(trip, i, destName) {
+  const on = i === state.tripIndex;
+  const clock = currentClock();
+  const time = (minutes) => showTime(clock, minutes);
+  let head;
+  let about;
+  if (trip.other) {
+    const way = trip.id === "bike" ? atlasText("À vélo", "By bike") : atlasText("En auto", "By car");
+    head = `<span class="wait">${way}</span><span class="trip-min">≈ ${trip.minutes} min</span>`;
+    about = `<div class="gap">${formatMeters(trip.legs[0].meters)} ${atlasText("à vol d’oiseau, durée estimée", "as the crow flies, estimated time")}</div>`;
+  } else {
+    const soon = trip.leave - clock.now;
+    const leave = state.at !== null ? "" : soon > 0 ? `${atlasText("Pars dans", "Leave in")} ${formatRelative(soon)}` : atlasText("Pars maintenant", "Leave now");
+    const gap = trip.gap > 0 ? atlasText(`Arrive ${trip.gap} min plus tard`, `Arrives ${trip.gap} min later`) : atlasText("Arrive en premier", "Arrives first");
+    head = `<span class="wait">${time(trip.leave)} → ${time(trip.arrive)}</span><span class="trip-min">${trip.arrive - trip.leave} min</span>`;
+    about = `<div class="strip">${tripStrip(trip)}</div><div class="gap">${[gap, leave].filter(Boolean).join(" · ")}</div>`;
+  }
+  const goes = on && !trip.other;
+  return `<article class="trip${on ? " on" : ""}${trip.other ? " other" : ""}" data-i="${i}">
+          <button type="button" class="trip-pick" data-i="${i}" aria-pressed="${on}">
+            <span class="trip-head">${head}</span>
+            ${about}
+          </button>
+          ${goes ? `<ol class="steps">${tripSteps(trip, destName, time)}</ol>` : ""}
+          ${goes ? atlasText(`<button type="button" class="go" data-go="${i}">Aller</button>`, `<button type="button" class="go" data-go="${i}">Go</button>`) : ""}
+        </article>`;
+}
+
+/** What to do, in order, with the clock beside it: where to walk, which line to board and where, and where to get off. */
+function tripSteps(trip, destName, time) {
+  const step = (kind, minute, html) => `<li class="step ${kind}"><span class="at-time">${time(minute)}</span><div>${html}</div></li>`;
+  const steps = trip.legs.map((leg, i) => {
+    if (leg.kind === "transit") {
+      const stops = Math.max(1, (leg.stopIds || []).length - 1);
+      const count = `${stops} ${atlasText("arrêt", "stop")}${stops > 1 ? "s" : ""}`;
+      return step("ride", leg.depart, `<div class="step-line">${lineBadge(leg)}<span>${escapeHtml(leg.headsign)}</span></div>
+        <div class="times">${atlasText("Monte à", "Board at")} ${escapeHtml(leg.from.name)}</div>
+        <div class="times">${count} · ${leg.minutes} min</div>
+        <div class="times">${atlasText("Descends à", "Get off at")} ${escapeHtml(leg.to.name)}, ${time(leg.arrive)}</div>`);
+    }
+    if (leg.change) return step("walk", leg.start, `<div>${escapeHtml(leg.label)}</div>`);
+    const to = trip.legs[i + 1]?.from?.name || destName;
+    return step("walk", leg.start, `<div>${atlasText("Marche", "Walk")} ${leg.minutes} min</div>
+        <div class="times">${formatMeters(leg.meters)} ${atlasText("jusqu’à", "to")} ${escapeHtml(to)}</div>`);
+  });
+  return steps.join("") + step("end", trip.arrive, `<div>${escapeHtml(destName)}</div>`);
+}
+
 function currentTrip() {
   return state.trips[state.tripIndex] || null;
 }
 
 function currentLeg() {
   const trip = currentTrip();
-  if (!trip || !state.here) return (trip && trip.legs && trip.legs[0]) || null;
+  // Only a position from the phone can tell how far along the rider is.
+  if (!trip || state.here?.source !== "gps") return (trip && trip.legs && trip.legs[0]) || null;
   let best = trip.legs[0];
   let bestD = Infinity;
   for (const leg of trip.legs || []) {
@@ -2423,9 +2727,11 @@ function paintNav() {
   const trip = currentTrip();
   const leg = currentLeg();
   const step = !leg ? tripMix(trip) : navStepLabel(leg);
+  const ride = leg?.kind === "transit" ? leg : trip.legs[trip.legs.indexOf(leg) + 1];
   nav.hidden = false;
   nav.innerHTML = `<div class="nav-step">${escapeHtml(step)}</div>
-    <div class="nav-meta">${trip.minutes} min · ${escapeHtml(tripMix(trip))}</div>
+    ${ride?.kind === "transit" ? `<div class="nav-meta">${escapeHtml(rideStart(ride))}</div>` : ""}
+    <div class="nav-meta">${atlasText("Arrivée", "Arrival")} ${showTime(currentClock(), trip.arrive)} · ${escapeHtml(state.dest?.name || "")}</div>
     <button type="button" id="nav-stop">${atlasText("Fin", "End")}</button>`;
   const stop = document.getElementById("nav-stop");
   if (stop) stop.onclick = () => stopTrip();
@@ -2528,43 +2834,47 @@ function openPlan(destStop, quiet) {
   const picked = quiet ? itineraries.findIndex((trip) => trip.id === currentTrip()?.id) : -1;
   state.trips = itineraries;
   state.tripIndex = Math.max(0, picked);
-  if (!state.navigating && !quiet) {
-    if (itineraries[0]) fitTrip(itineraries[0]);
-    else {
-      flyTo({ lon: destStop.lon, lat: destStop.lat, zoom: Math.max(state.camera.zoom, 13.6) });
-    }
-  }
+  if (!quiet) stopLookedAt = false;
   renderTrips(quiet);
   if (!itineraries.length) {
     const box = document.getElementById("trips");
     if (box) {
       box.hidden = false;
-      box.innerHTML = `<h2>${atlasText("Vers", "To")} ${escapeHtml(destStop.name)}</h2>
-        <p class="lead">${atlasText(`Pas de trajet ${whenText(clock)} depuis ${originDescription()}. Choisis une ligne ou un horaire ailleurs.`, `No trip ${whenText(clock)} from ${originDescription()}. Choose a route or check another stop’s schedule.`)}</p>`;
+      box.innerHTML = `<h2 class="sr-only">${atlasText("Vers", "To")} ${escapeHtml(destStop.name)}</h2>
+        <p class="lead">${atlasText(`Pas de trajet ${whenText(clock)} depuis ${originDescription()}. Change le départ ou l’heure.`, `No trip ${whenText(clock)} from ${originDescription()}. Change the starting point or the time.`)}</p>`;
     }
   }
-  if (!quiet) bumpSheet();
+  if (!quiet) {
+    // First the sheet takes its size, then the map shows the trip in what is left.
+    bumpSheet(false);
+    if (!state.navigating) {
+      if (itineraries[0]) fitTrip(itineraries[0]);
+      else frame([[destStop.lon, destStop.lat]]);
+    }
+  }
   requestDraw();
 }
 
 function openStop(stop) {
   if (!stop || !state.net) return;
   state.stop = stop;
-  flyTo({ lon: stop.lon, lat: stop.lat, zoom: Math.max(state.camera.zoom, 14.2) });
+  stopLookedAt = true;
   document.getElementById("board").hidden = false;
   if (!state.navigating) watched = "board";
   paintBoard(stop);
   document.getElementById("hits").innerHTML = "";
-  try {
-    history.replaceState(null, "", `?city=${encodeURIComponent(state.city)}&stop=${encodeURIComponent(stop.id)}`);
-  } catch {
-    /* ignore */
-  }
-  bumpSheet();
+  syncUrl();
+  bumpSheet(false);
+  frame([[stop.lon, stop.lat]], Math.max(state.camera.zoom, 14.2));
+  startMoved();
   renderLines();
   if (state.routeId) renderDue();
+  reveal("board");
   requestDraw();
 }
+
+const CLOSE_ICON =
+  '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 
 function paintBoard(stop) {
   const clock = currentClock();
@@ -2586,7 +2896,9 @@ function paintBoard(stop) {
   const watch = pulseFromBoard(stop, rows[0], clock);
   setHtml(
     document.getElementById("board"),
-    `<h2>${escapeHtml(stop.name)}</h2>
+    `<div class="board-head"><h2>${escapeHtml(stop.name)}</h2>
+      <button type="button" class="go" data-act="go">${atlasText("Y aller", "Go there")}</button>
+      <button type="button" class="clear" data-act="close" aria-label="${atlasText("Fermer l’arrêt", "Close the stop")}">${CLOSE_ICON}</button></div>
     <p class="lead">${atlasText(`Passages ${when}. Tu n'as pas besoin d'être sur le quai.`, `Departures ${when}. You do not need to be at the stop.`)}</p>
     ${detourAlertHtml(detour, stop)}
     ${rows.length === 0 ? `<p class="lead">${none}</p>` : lines.join("")}
@@ -2670,6 +2982,7 @@ function refreshPaint() {
     dot: css.getPropertyValue("--dot").trim() || "#fff8ee",
     dotEdge: css.getPropertyValue("--dot-edge").trim() || "#2b2723",
     metro: css.getPropertyValue("--metro").trim() || "#1d1d1f",
+    soft: css.getPropertyValue("--ink-soft").trim() || "#5A6478",
     metroEdge: css.getPropertyValue("--metro-edge").trim() || "#FFB84D",
     night: document.documentElement.classList.contains("night"),
   };
@@ -2827,8 +3140,11 @@ function screenToWorld(sx, sy, cam, w, h) {
   return { lon, lat };
 }
 
+/** As far out as the map goes. */
+const MIN_ZOOM = 10.2;
+
 function zoomAt(sx, sy, nextZoom) {
-  const zoom = Math.min(16.5, Math.max(10.2, nextZoom));
+  const zoom = Math.min(16.5, Math.max(MIN_ZOOM, nextZoom));
   const w = innerWidth;
   const h = innerHeight;
   if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(w) || !Number.isFinite(h)) {
@@ -3041,6 +3357,7 @@ function draw() {
   const zoom = cam.zoom;
   const view = viewBounds(w, h);
   const detours = liveDetours();
+  const trip = currentTrip();
   if (zoom >= 13.05) showLocalRoutes = true;
   else if (zoom < 12.8) showLocalRoutes = false;
   if (zoom >= 13.15 || !state.sheetOpen) showBusStops = true;
@@ -3059,8 +3376,8 @@ function draw() {
       ctx.strokeStyle = underground ? theme.tunnel : lineStrokeColor(route);
       ctx.globalAlpha = underground
         ? 0.55
-        : selected.size && !selected.has(route.id)
-          ? 0.12
+        : trip || (selected.size && !selected.has(route.id))
+          ? 0.12 // a trip on show has the map to itself
           : frequent
             ? 0.9
             : 0.35;
@@ -3115,7 +3432,6 @@ function draw() {
   drawAccessWays(w, h);
   drawBuildings(w, h);
   drawRouteSet(false, false);
-  const trip = currentTrip();
   if (trip) {
     for (const leg of trip.legs || []) {
       const coords = Array.isArray(leg.line) && leg.line.length >= 2
@@ -3134,26 +3450,49 @@ function draw() {
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
       const stroke = tripStrokeStyle(leg);
+      // An edge in the colour of the ground, so that a line stays apart from those it crosses.
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = stage;
+      ctx.lineWidth = stroke.width + 4;
+      ctx.stroke();
       ctx.setLineDash(stroke.dash);
-      ctx.strokeStyle = stroke.color;
+      ctx.strokeStyle = leg.kind === "transit" ? stroke.color : theme.soft;
       ctx.lineWidth = stroke.width;
       ctx.globalAlpha = 0.95;
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    const dest = state.dest;
-    if (dest && Number.isFinite(dest.lon)) {
-      const [dx, dy] = worldToScreen(dest.lon, dest.lat, cam, w, h);
-      ctx.fillStyle = gold;
+    // A start the phone gave, or the rider chose, has its own mark further down.
+    const start = trip.legs[0]?.from;
+    if (start && state.here?.source !== "gps" && state.here?.source !== "manual") {
+      const [sx, sy] = worldToScreen(start.lon, start.lat, cam, w, h);
       ctx.globalAlpha = 1;
+      ctx.fillStyle = stage;
+      ctx.strokeStyle = sodium;
+      ctx.lineWidth = 3;
       ctx.beginPath();
-      ctx.arc(dx, dy, 6, 0, Math.PI * 2);
+      ctx.arc(sx, sy, 6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = "#fff";
-      ctx.beginPath();
-      ctx.arc(dx, dy, 2.4, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.stroke();
+      queueLabel("trip:start", atlasText("Départ", "Start"), sx + 11, sy + 4, 12, 119);
     }
+  }
+  const dest = state.dest;
+  if (dest && Number.isFinite(dest.lon)) {
+    const [dx, dy] = worldToScreen(dest.lon, dest.lat, cam, w, h);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = gold;
+    ctx.strokeStyle = stage;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(dx, dy, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = stage;
+    ctx.beginPath();
+    ctx.arc(dx, dy, 3, 0, Math.PI * 2);
+    ctx.fill();
+    queueLabel("trip:end", dest.name, dx + 13, dy + 4, 12, 120);
   }
   ctx.globalAlpha = 1;
   // Live skittles. The selected line's vehicles stay solid and a touch larger; the rest
@@ -3177,6 +3516,7 @@ function draw() {
   ctx.globalAlpha = 1;
   if (!mapBusy) {
     for (const poi of state.pois) {
+      if (dest?.id === `poi:${poi.id}`) continue; // it has the destination's mark
       const [px, py] = worldToScreen(poi.lon, poi.lat, cam, w, h);
       if (px < -12 || py < -12 || px > w + 12 || py > h + 12) continue;
       ctx.fillStyle = state.theme === "night" ? "#c9b27a" : "#8a6a2f";
@@ -3789,8 +4129,6 @@ fetchJsonLimited(new URL("l10n/rive.json", import.meta.url), {}, 512 * 1024)
       hereBtn.title = t.myPosition;
     }
     document.getElementById("q").placeholder = t.placeholder;
-    const dest = document.getElementById("dest");
-    if (dest && t.to) dest.placeholder = t.to + " — Université Laval, McGill…";
   })
   .catch(() => {});
 
@@ -3834,11 +4172,49 @@ document.getElementById("pitch").onclick = () => {
 document.getElementById("refresh").onclick = () => refreshFeeds(true);
 document.getElementById("theme").onclick = () => {
   applyTheme(state.theme === "night" ? "day" : "night");
+  try {
+    localStorage.setItem(THEME_KEY, state.theme);
+  } catch {
+    /* a private window keeps nothing */
+  }
   toolStatus(state.theme === "night" ? atlasText("Thème nuit.", "Night theme.") : atlasText("Thème jour.", "Day theme."));
 };
 document.getElementById("fold").onclick = () => {
   if (state.sheetOpen) minimizeSheet();
-  else bumpSheet();
+  else bumpSheet(false);
+  // The trip follows into the larger or smaller map, unless the rider has moved it by hand.
+  if (currentTrip() && !state.userMoved) fitTrip(currentTrip());
+};
+document.getElementById("board").onclick = (event) => {
+  const act = event.target?.closest?.("[data-act]")?.dataset.act;
+  if (act === "close") closeBoard();
+  if (act === "go" && state.stop) pickDest(state.stop);
+};
+document.getElementById("dest-clear").onclick = () => {
+  clearField("dest");
+  document.getElementById("dest").focus();
+};
+document.getElementById("q-clear").onclick = () => {
+  clearField("q");
+  document.getElementById("q").focus();
+};
+const grab = document.getElementById("grab");
+let grabbedAt = 0;
+let swiped = false;
+grab.addEventListener("pointerdown", (event) => {
+  grabbedAt = event.clientY;
+  swiped = false;
+  grab.setPointerCapture?.(event.pointerId);
+});
+grab.addEventListener("pointerup", (event) => {
+  const pulled = event.clientY - grabbedAt;
+  if (Math.abs(pulled) < 12) return; // a tap, which the click answers
+  swiped = true;
+  stepSheet(pulled < 0);
+});
+grab.onclick = () => {
+  if (!swiped) stepSheet(!document.getElementById("sheet").classList.contains("tall"));
+  swiped = false;
 };
 const sheetBody = document.getElementById("sheet-body");
 if (sheetBody) {
@@ -3851,8 +4227,8 @@ if (sheetBody) {
   });
   sheetBody.addEventListener("scroll", armSheetIdle, { passive: true });
 }
-document.getElementById("dest").addEventListener("focus", bumpSheet);
-document.getElementById("q").addEventListener("focus", bumpSheet);
+document.getElementById("dest").addEventListener("focus", () => bumpSheet());
+document.getElementById("q").addEventListener("focus", () => bumpSheet());
 const atInput = document.getElementById("at");
 if (atInput) {
   atInput.addEventListener("change", () => {
@@ -3916,18 +4292,20 @@ document.getElementById("q").addEventListener("input", (e) => {
   bumpSheet();
 });
 document.getElementById("q").addEventListener("keydown", (e) => {
-  if (e.key !== "Enter") return;
+  if (e.key !== "Enter" || !state.atlas) return;
   const hits = searchPlaces(state.atlas, state.query);
   const first = hits.find((hit) => hit.kind === "stop") || hits[0];
   if (first) selectSearchHit(first, false);
 });
 document.getElementById("dest").addEventListener("input", (e) => {
   state.destQuery = e.target.value;
+  // Another word in the field is another question. The last answer goes with the last one.
+  if (state.dest && state.destQuery !== state.dest.name) leaveDest();
   scheduleSearch(renderDestHits);
   bumpSheet();
 });
 document.getElementById("dest").addEventListener("keydown", (e) => {
-  if (e.key !== "Enter") return;
+  if (e.key !== "Enter" || !state.atlas || state.dest) return;
   const first = searchPlaces(state.atlas, state.destQuery, 1)[0];
   if (first) selectSearchHit(first, true);
 });
@@ -3947,17 +4325,22 @@ function switchCity(city, visit) {
   } catch {
     /* ignore */
   }
-  if (visit && city === state.city && state.atlas) {
+  if (city === state.city && state.atlas) {
     if (coming?.city !== city) coming = null;
     state.wantedCity = city;
-    applyVisit(visit);
+    const [lon, lat] = state.atlas.meta.center;
+    applyVisit(visit || { lon, lat, zoom: state.atlas.meta.zoom });
     return;
   }
   loadCity(city).then((loaded) => { if (loaded !== false) applyVisit(visit); }).catch(showLoadError);
 }
 
-/** A stop, a line or a destination belongs to one city, and does not follow the rider into the next. */
-function clearSelection() {
+/**
+ * A stop, a line or a destination belongs to one city, and does not follow the
+ * rider into the next. A search does, when it is `typed` while that city loads.
+ */
+function clearSelection(typed = false) {
+  const [query, destQuery] = typed ? [state.stop ? "" : state.query, state.dest ? "" : state.destQuery] : ["", ""];
   state.stop = null;
   document.getElementById("board").hidden = true;
   state.dest = null;
@@ -3966,12 +4349,12 @@ function clearSelection() {
   state.navigating = false;
   state.routeId = null;
   watched = "";
-  for (const [input, results] of [["q", "hits"], ["dest", "dest-hits"]]) {
-    document.getElementById(input).value = "";
+  for (const [input, results, kept] of [["q", "hits", query], ["dest", "dest-hits", destQuery]]) {
+    document.getElementById(input).value = kept || "";
     document.getElementById(results).innerHTML = "";
   }
-  state.query = "";
-  state.destQuery = "";
+  state.query = query || "";
+  state.destQuery = destQuery || "";
   broadcastPulse(livePulseEnd());
   paintNav();
   for (const id of ["trips", "due"]) document.getElementById(id).hidden = true;
@@ -3994,7 +4377,7 @@ const bootResolved = resolveCityRequest(boot.get("city") || "");
 const bootCity =
   bootResolved.city.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(bootResolved.city) ? bootResolved.city : "quebec";
 const bootVisit = bootResolved.visit;
-const bootStop = boot.get("stop");
+linked = { city: bootResolved.city, stop: boot.get("stop"), to: boot.get("to") };
 state.cityLocked = Boolean(boot.get("city"));
 state.visitId = bootVisit ? bootVisit.id : "";
 paintCityButtons();
@@ -4009,13 +4392,29 @@ loadCity(bootCity)
   .then((loaded) => {
     if (loaded === false) return;
     if (bootVisit) applyVisit(bootVisit);
-    // The rider may have opened another one while the schedule was on its way.
-    const linked = bootStop && !state.stop && (findStop(bootStop) || state.atlas.stops.find((stop) => stop.code === bootStop));
-    if (linked) openStop(linked);
+    openLinked();
     paintGeoAsk();
   })
   .catch(showLoadError);
 loadCityIndex();
+/** Back, or Forward: the page becomes what that address says. */
+window.addEventListener("popstate", () => {
+  const query = new URLSearchParams(location.search);
+  const asked = resolveCityRequest(query.get("city") || "");
+  const to = query.get("to");
+  if (state.dest && state.dest.id !== to) {
+    state.destQuery = "";
+    document.getElementById("dest").value = "";
+    if (state.navigating) letGoOfTrip();
+    closeTrips();
+    renderLines();
+    paintMapHud();
+    requestDraw();
+  }
+  linked = { city: asked.city, stop: query.get("stop"), to };
+  if (asked.city && asked.city !== state.city) switchCity(asked.city, asked.visit);
+  else openLinked();
+});
 setInterval(followClock, 5000);
 document.addEventListener("visibilitychange", followClock);
 window.addEventListener("pageshow", followClock);
