@@ -1635,7 +1635,7 @@ async function loadSurroundings(city) {
   const places = loadPois().then(() => {
     if (city !== state.city) return;
     paintPlaceholder();
-    openLinked();
+    openLinked(true);
   });
   await Promise.allSettled([places, loadRealtime(), loadBikes()]);
   if (city !== state.city) return;
@@ -1955,8 +1955,11 @@ let address = "";
 function syncUrl(step = false) {
   const query = { city: state.visitId || state.city };
   const pending = linked.city === state.city ? linked : {};
+  // Where the trip leaves from, unless the rider gave a point: that one is nobody else's.
+  const from = state.dest ? (!startGiven() && state.from?.id) : pending.from;
   const stop = state.stop?.id ?? pending.stop;
   const to = state.dest?.id ?? pending.to;
+  if (from) query.from = from;
   if (stop) query.stop = stop;
   if (to) query.to = to;
   setAddress(query, step);
@@ -1973,24 +1976,26 @@ function setAddress(query, step = false) {
   }
 }
 
-/** What an address asks for that is not open yet. A place comes later than the stops. */
-let linked = { city: "", stop: null, to: null };
+/** What an address asks for that is not open yet. Its ids mean something in its own city only. */
+const nothingLinked = () => ({ city: "", from: null, stop: null, to: null });
+let linked = nothingLinked();
 /** While Back or Forward is being followed: the address leads, and is not rewritten. */
 let goingBack = false;
-function openLinked() {
-  // Its ids mean something in its own city only.
+/** `complete` once the city's places are in, or are not coming. They arrive after its stops. */
+function openLinked(complete = false) {
   if (!state.atlas || (linked.city && linked.city !== state.city)) return;
-  const called = (id) => findStop(id) || state.atlas.stops.find((stop) => stop.code === id);
+  const { from, stop, to } = linked;
+  if (!complete && to?.startsWith("poi:") && !state.searchPois.length) return;
+  linked = nothingLinked();
+  const called = (id) => (id && (findStop(id) || state.atlas.stops.find((other) => other.code === id))) || null;
+  const poi = state.searchPois.find((place) => `poi:${place.id}` === to);
+  const dest = poi ? poiPlace(poi) : called(to);
   // The rider may have opened or typed something else while the schedule was on its way.
-  const stop = linked.stop && !state.stop && called(linked.stop);
-  linked.stop = null;
-  if (stop) openStop(stop);
-  if (!linked.to) return;
-  const poi = state.searchPois.find((place) => `poi:${place.id}` === linked.to);
-  const to = poi ? poiPlace(poi) : called(linked.to);
-  if (!to) return;
-  linked.to = null;
-  if (!state.dest && !state.destQuery) pickDest(to, true);
+  if (dest && !state.dest && !state.destQuery) {
+    state.from ??= called(from);
+    pickDest(dest, true);
+  }
+  if (called(stop) && !state.stop) (state.dest ? lookAtStop : openStop)(called(stop));
 }
 
 function poiPlace(poi) {
@@ -2011,7 +2016,10 @@ function renderNearby() {
     )
     .join("");
   box.querySelectorAll("button").forEach((btn) => {
-    btn.onclick = () => openStop(findStop(btn.dataset.id));
+    btn.onclick = () => {
+      openStop(findStop(btn.dataset.id));
+      moveTo("dest", "board");
+    };
   });
 }
 
@@ -2940,6 +2948,7 @@ function leaveFrom(stop) {
   state.from = stop;
   paintBoard(stop);
   startMoved(true);
+  syncUrl();
   document.getElementById("sheet-body").scrollTop = 0;
   moveTo("dest", "trips");
 }
@@ -4381,7 +4390,7 @@ document.getElementById("q").addEventListener("keydown", (e) => {
 });
 document.getElementById("dest").addEventListener("input", (e) => {
   state.destQuery = e.target.value;
-  linked.to = null;
+  linked = nothingLinked();
   // Another word in the field is another question. The last answer goes with the last one.
   if (state.dest && state.destQuery !== state.dest.name) leaveDest();
   scheduleSearch(renderDestHits);
@@ -4403,7 +4412,7 @@ function switchCity(city, visit) {
   paintCityButtons();
   paintGeoAsk();
   clearSelection();
-  linked = { city: "", stop: null, to: null }; // whatever a link asked for was in the place being left
+  linked = nothingLinked(); // whatever a link asked for was in the place being left
   if (city === state.city && state.atlas) {
     if (coming?.city !== city) coming = null;
     state.wantedCity = city;
@@ -4459,7 +4468,7 @@ const bootResolved = resolveCityRequest(boot.get("city") || "");
 const bootCity =
   bootResolved.city.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(bootResolved.city) ? bootResolved.city : "quebec";
 const bootVisit = bootResolved.visit;
-linked = { city: bootResolved.city, stop: boot.get("stop"), to: boot.get("to") };
+linked = { city: bootResolved.city, from: boot.get("from"), stop: boot.get("stop"), to: boot.get("to") };
 state.cityLocked = Boolean(boot.get("city"));
 state.visitId = bootVisit ? bootVisit.id : "";
 paintCityButtons();
@@ -4485,12 +4494,13 @@ function followAddress() {
   address = location.search;
   const query = new URLSearchParams(location.search);
   const { city, visit } = resolveCityRequest(query.get("city") || "");
-  const [stop, to] = [query.get("stop"), query.get("to")];
+  const [from, stop, to] = ["from", "stop", "to"].map((name) => query.get(name));
   goingBack = true;
   if (state.dest && state.dest.id !== to) clearField("dest");
   if (state.stop && state.stop.id !== stop) closeBoard();
   if (city && (city !== state.city || (visit?.id ?? "") !== state.visitId)) switchCity(city, visit);
-  linked = { city, stop, to };
+  if (to && !state.dest) state.from = null;
+  linked = { city, from, stop, to };
   if (!city || city === state.city) openLinked();
   goingBack = false;
 }

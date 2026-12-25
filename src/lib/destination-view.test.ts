@@ -295,16 +295,37 @@ describe("the address of a trip", () => {
     assert.ok(!at.addresses.some((address) => address.startsWith("push")), "opening a link adds no step");
   });
 
-  it("means nothing in another city", async () => {
-    const at = await page("07:45", {
-      query: "?city=quebec&to=GONE",
-      network: { quebec: files("quebec", "a", HOURLY), montreal: files("montreal", "m", HOURLY) },
-    });
+  it("tells the stop one leaves from apart from a stop one looks at", async () => {
+    const at = await page();
+    at.run("openStop(findStop('A'))");
+    at.write("Arrivée");
+    at.pick();
+    assert.equal(at.addresses.at(-1), "push ?city=quebec&from=A&stop=A&to=B");
+    at.act("close");
+    assert.equal(at.addresses.at(-1), "replace ?city=quebec&from=A&to=B");
+
+    const from = await page("07:45", { query: "?city=quebec&from=A&to=B" });
+    assert.equal(from.see("geo-title"), "Départ");
+    assert.equal(from.box("board").hidden, true);
+
+    const looked = await page("07:45", { query: "?city=quebec&stop=A&to=B" });
+    assert.match(looked.see("geo-title"), /^Centre de/);
+    assert.match(looked.see("board"), /^Départ Y aller Partir d’ici/);
+  });
+
+  it("waits for the places of the city it names, and means nothing in another", async () => {
+    const at = await page("07:45", { network: { quebec: files("quebec", "a", HOURLY), montreal: files("montreal", "m", HOURLY) } });
+    at.run("(linked = { city: 'quebec', from: null, stop: 'B', to: 'poi:campus' }, openLinked())");
+    assert.deepEqual([at.run("state.dest"), at.run("state.stop")], [null, null]);
     at.run("syncUrl()");
-    assert.equal(at.addresses.at(-1), "replace ?city=quebec&to=GONE", "it may still be found");
-    at.run("(linked.to = 'B')"); // still unanswered when the rider goes elsewhere
+    assert.equal(at.addresses.at(-1), "replace ?city=quebec&stop=B&to=poi%3Acampus", "a reload still asks for it");
     await at.load("montreal");
-    at.run("openLinked()");
+    at.run("(state.searchPois = [campus], openLinked(true))", { campus: CAMPUS });
     assert.equal(at.run("state.dest"), null);
+
+    const there = await page();
+    there.run("(state.searchPois = [campus], linked = { city: 'quebec', from: null, stop: 'B', to: 'poi:campus' }, openLinked(true))", { campus: CAMPUS });
+    assert.equal(there.dest.value, "Université du Test");
+    assert.match(there.see("board"), /^Arrivée/);
   });
 });
