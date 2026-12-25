@@ -74,7 +74,7 @@ function setup() {
     detectCity: (lon: number) => lon < -72 ? "montreal" : "quebec",
     loadCity: async (city: string) => { state.city = city; return true; },
     showLoadError: noop,
-    paintPanCityHint: noop,
+    paintPanCityHint: noop, syncUrl: noop, setAddress: noop,
   });
   vm.runInContext(`let locationRequest = 0, locationDeadline = 0, userAskedLocation = false, locationHelpWasShown = false;\n${uiHelpers}\n${projectionCode}\n${unprojectionCode}\n${distanceCode}\n${applyHereCode}\n${citySwitchCode}\n${locationCode}`, context);
   return { state, element, requests, watches, cleared, timers, events, flights, context, run: (code: string) => vm.runInContext(code, context) };
@@ -437,7 +437,7 @@ test("atlas background replanning preserves the camera and destination search wh
     Object.assign(app.element("trips"), { querySelectorAll: () => [] });
     Object.assign(app.context, {
       riderPoint: () => app.state.camera, currentClock: () => ({ now: 720 }), whenText: () => "à 12:00",
-      currentTrip: () => null, letGoOfTrip: () => {}, showTime: String, formatRelative: String, frame: () => fitted++,
+      currentTrip: () => null, letGoOfTrip: () => {}, dayWord: () => "", showTime: String, formatRelative: String, frame: () => fitted++,
       planFromHere: () => itineraries, fitTrip: () => fitted++, tripMix: () => "walk",
       originDescription: () => "départ choisi", escapeHtml: (value: string) => value,
     });
@@ -559,7 +559,7 @@ test("atlas rendered trip cards say when to leave, when each arrives, and how mu
   const app = setup();
   Object.assign(app.element("trips"), { querySelectorAll: () => [] });
   Object.assign(app.context, {
-    escapeHtml, originDescription: () => "origin", currentClock: () => ({ now: 720 }), whenText: () => "à 12:00",
+    escapeHtml, originDescription: () => "origin", currentClock: () => ({ now: 720 }), whenText: () => "à 12:00", dayWord: () => "",
     showTime: (_: unknown, minutes: number) => `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`,
     formatRelative: (wait: number) => `${wait} min`,
   });

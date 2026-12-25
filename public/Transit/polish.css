@@ -67,7 +67,7 @@ footer { font-family: var(--font-ui); letter-spacing: 0; }
 .sheet .journey .field input { border: 0; border-radius: 0 0 15px 0; background: none; padding: 0 48px 0 0; font-size: 17px; }
 .sheet .journey .field:focus-within { border-radius: 0 0 15px 15px; box-shadow: inset 0 0 0 2px var(--sodium); }
 .sheet .journey .field input:focus { box-shadow: none; }
-.sheet .journey .field input:focus-visible { outline: none; }
+#ui .journey .field input:focus-visible { outline: none; }
 #q-field input { padding-right: 48px; }
 .clear { flex: 0 0 auto; display: grid; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 10px; background: none; color: var(--muted); cursor: pointer; }
 .clear svg { width: 16px; height: 16px; }
@@ -92,6 +92,7 @@ footer { font-family: var(--font-ui); letter-spacing: 0; }
 .trip-min { flex: 0 0 auto; font: 700 14px/1.4 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--ink); }
 .trip .gap, .trip.on .gap { margin: 6px 0 0; font-size: 11.5px; font-weight: 500; letter-spacing: .02em; line-height: 1.45; color: var(--muted); }
 .trip.on .gap { color: var(--sodium); }
+html.day .trip.on .gap { color: var(--ink); }
 .strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 8px; }
 .strip .badge { min-width: 0; padding: 3px 8px; }
 .strip .then { color: var(--muted); }
@@ -120,17 +121,18 @@ footer { font-family: var(--font-ui); letter-spacing: 0; }
 /* A stop that is open. */
 .board-head { display: flex; align-items: center; gap: 6px; }
 .board-head h2 { flex: 1 1 auto; margin: 0; font-size: 16px; }
-.board-head .go { flex: 0 0 auto; min-height: 44px; padding: 0 14px; border: 1px solid var(--brand-mint); border-radius: 10px; background: none; color: var(--sodium); font: 600 11.5px/1.2 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; cursor: pointer; }
-#board { scroll-margin-top: 4px; }
-#due { scroll-margin-top: 4px; }
+.board-acts { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+.board-acts button { min-height: 44px; padding: 0 14px; border: 1px solid var(--brand-mint); border-radius: 10px; background: none; color: var(--sodium); font: 600 11.5px/1.2 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; cursor: pointer; }
+#board, #due { scroll-margin-top: 4px; }
+:is(#board, #due):focus { outline: none; }
+#map-hud .hud-stop { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hair); }
 
 /* The handle of the sheet on a phone. */
 .grab { display: none; }
 @media (max-width: 640px) {
-  .sheet:not(.folded) .grab { display: block; flex: 0 0 auto; position: relative; width: 100%; height: 18px; margin: 0; padding: 0; border: 0; background: none; cursor: grab; touch-action: none; }
-  .grab::before { content: ""; position: absolute; left: 50%; top: 8px; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--hair); }
-  .grab::after { content: ""; position: absolute; inset: -14px 0 0; }
-  .sheet:not(.folded) .toolbar { padding-top: 2px; }
+  .sheet:not(.folded) .grab { display: block; flex: 0 0 auto; position: relative; width: 100%; height: 28px; margin: 0; padding: 0; border: 0; background: none; cursor: grab; touch-action: none; }
+  .grab::before { content: ""; position: absolute; left: 50%; top: 11px; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--muted); }
+  .sheet:not(.folded) .toolbar { padding-top: 0; }
 }
 .geo-actions button:disabled, #geo-ask:disabled { opacity: .7; cursor: progress; }
 .geo-actions button[hidden], #geo-help[hidden], #geo-map-cancel[hidden] { display: none; }

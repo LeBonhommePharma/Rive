@@ -10,7 +10,7 @@ const CAMPUS = { id: "campus", name: "Université du Test", category: "universit
 async function page(clock = "07:45", { query = "?city=quebec", network = { quebec: files("quebec", "a", HOURLY) } as Record<string, Files | Promise<Files>>, wait = true } = {}) {
   const it = await open(network, clock, undefined, query);
   const addresses: string[] = [];
-  it.run("Object.assign(history, { pushState: (a, b, url) => addresses.push('push ' + url), replaceState: (a, b, url) => addresses.push('replace ' + url) })", { addresses });
+  it.run("Object.assign(history, { state: null, pushState(state, _, url) { this.state = state; addresses.push('push ' + url); }, replaceState(state, _, url) { this.state = state; addresses.push('replace ' + url); } })", { addresses });
   if (wait) await it.load("quebec");
   await it.settled();
   const dest = it.box("dest");
@@ -23,6 +23,10 @@ async function page(clock = "07:45", { query = "?city=quebec", network = { quebe
       dest.fire("input");
       it.run("renderDestHits()"); // what the page does once the typing pauses
     },
+    /** What the board, or another part drawn as text, does when the rider presses `act` on it. */
+    act: (act: string) => (it.box("board") as unknown as { onclick: (event: unknown) => void }).onclick({ target: { closest: () => ({ dataset: { act } }) } }),
+    /** Where the browser says the page is, after Back or a link within the page. */
+    gone: (search: string) => it.run("(location.search = search, followAddress())", { search }),
     pick: (index = 0) => it.run("selectSearchHit(searchPlaces(state.atlas, state.destQuery)[index], true)", { index }),
     trips: () => it.run("JSON.stringify(state.trips.map(({ id, other, legs }) => ({ id, other: Boolean(other), by: legs.map((leg) => leg.kind) })))"),
     press: (id: string) => (it.box(id) as unknown as { onclick: () => void }).onclick(),
@@ -96,11 +100,75 @@ describe("a destination", () => {
   it("cannot also be the start: the open stop is let go when one goes there", async () => {
     const at = await page();
     at.run("openStop(findStop('B'))");
-    assert.equal(at.box("board").hidden, false);
-    at.run("pickDest(state.stop)");
+    assert.equal(at.see("geo-title"), "Arrivée");
+    at.act("go");
     assert.equal(at.run("state.stop"), null);
     assert.equal(at.box("board").hidden, true);
     assert.match(at.see("trips"), /Monte à Départ/);
+  });
+
+  it("keeps its start while the rider looks at stops on the way", async () => {
+    const at = await page();
+    at.run("openStop(findStop('A'))");
+    at.write("Arrivée");
+    at.pick();
+    const trips = at.see("trips");
+    for (const folded of [false, true]) {
+      if (folded) at.run("minimizeSheet()");
+      at.run("(state.sheetOpen ? openStop : lookAtStop)(findStop('B'))");
+      assert.equal(at.box("board").hidden, false);
+      assert.match(at.see("board"), /^Arrivée Passages/, "the end of the trip is offered neither as its end nor as its start");
+      assert.equal(at.see("trips"), trips);
+      assert.equal(at.see("geo-title"), "Départ");
+    }
+    assert.match(at.see("map-hud"), /^Vers Arrivée 08:00 → 08:20 · 20 min 1 à 08:00, Départ Arrivée · 7\.6 km/, "the trip stays, and the stop comes beside it");
+    at.act("close");
+    assert.equal(at.see("trips"), trips);
+    assert.equal(at.see("geo-title"), "Départ");
+  });
+
+  it("is reached from another stop when the rider says so", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    assert.match(at.see("geo-title"), /^Centre de/);
+    at.run("openStop(findStop('A'))");
+    assert.match(at.see("board"), /Y aller Partir d’ici/);
+    at.act("from");
+    assert.equal(at.see("geo-title"), "Départ");
+    assert.match(at.see("trips"), /depuis l’arrêt Départ/);
+    assert.doesNotMatch(at.see("board"), /Partir d’ici/);
+  });
+
+  it("says which day, wherever the trip is shown", async () => {
+    const at = await page("23:30");
+    at.write("Arrivée");
+    at.pick();
+    assert.match(at.see("trips"), /demain 06:00 → 06:20/);
+    at.run("minimizeSheet()");
+    assert.match(at.see("map-hud"), /demain 06:00 → 06:20 · 20 min 1 demain à 06:00, Départ/);
+    at.run("startTrip(0)");
+    assert.match(at.see("nav"), /1 demain à 06:00, Départ Arrivée demain 06:20/);
+  });
+
+  it("never passes a car off as a bus on the folded page", async () => {
+    const at = await page("23:30", { network: { quebec: files("quebec", "a", ["08:00"], { end: "20260915" }) } });
+    at.write("Arrivée");
+    at.pick();
+    at.run("minimizeSheet()");
+    assert.match(at.see("map-hud"), /^Vers Arrivée Aucun trajet en transport en commun à 23:30\..* En auto · ≈ 13 min/);
+    assert.doesNotMatch(at.see("map-hud"), /→/);
+  });
+
+  it("is planned anew when a trip under way is ended", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    at.run("startTrip(0)");
+    at.at("08:05");
+    assert.match(at.see("trips"), /08:00 → 08:20/, "the trip under way stays the one that was chosen");
+    at.run("stopTrip()");
+    assert.match(at.see("trips"), /09:00 → 09:20/);
   });
 
   it("is planned again from wherever the start moves to", async () => {
@@ -168,6 +236,13 @@ describe("the destination field", () => {
     assert.equal(at.dest.value, "Arr");
     assert.match(at.see("dest-hits"), /Arrivée/);
   });
+
+  it("does not go on waiting for a schedule that is not coming", async () => {
+    const at = await page("07:45", { network: { quebec: new Error("503") as never }, wait: false });
+    at.write("Arr");
+    assert.match(at.see("load-err"), /Horaires indisponibles/);
+    assert.equal(at.see("dest-hits"), "");
+  });
 });
 
 describe("the address of a trip", () => {
@@ -179,6 +254,38 @@ describe("the address of a trip", () => {
     assert.deepEqual(at.addresses, ["push ?city=quebec&to=B"]);
     at.press("dest-clear");
     assert.equal(at.addresses.at(-1), "replace ?city=quebec");
+    at.write("Arrivée");
+    at.pick();
+    assert.equal(at.addresses.at(-1), "replace ?city=quebec&to=B", "one step, however many destinations are tried");
+  });
+
+  it("is followed by Back, and by nothing within the page", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    at.run("openStop(findStop('A'))");
+    assert.equal(at.addresses.at(-1), "replace ?city=quebec&stop=A&to=B");
+    at.gone("?city=quebec&stop=A&to=B"); // the logo links to the field
+    assert.equal(at.run("state.dest.id"), "B");
+    at.addresses.length = 0;
+    at.gone("?city=quebec");
+    assert.deepEqual([at.run("state.dest"), at.run("state.stop"), at.dest.value], [null, null, ""]);
+    assert.deepEqual(at.addresses, [], "the address leads");
+    at.gone("?city=quebec&to=B");
+    assert.match(at.see("trips"), /08:00 → 08:20/);
+  });
+
+  it("is left as it came until there is something to say", async () => {
+    const at = await page("07:45", { query: "" });
+    assert.deepEqual(at.addresses, []);
+  });
+
+  it("goes with the city when a position leads to another", async () => {
+    const at = await page("07:45", { network: { quebec: files("quebec", "a", HOURLY), montreal: files("montreal", "m", HOURLY) } });
+    at.write("Arrivée");
+    at.pick();
+    await at.load("montreal");
+    assert.equal(at.addresses.at(-1), "replace ?city=montreal");
   });
 
   it("opens the trip again, for a reload or for someone else", async () => {
@@ -193,6 +300,8 @@ describe("the address of a trip", () => {
       query: "?city=quebec&to=GONE",
       network: { quebec: files("quebec", "a", HOURLY), montreal: files("montreal", "m", HOURLY) },
     });
+    at.run("syncUrl()");
+    assert.equal(at.addresses.at(-1), "replace ?city=quebec&to=GONE", "it may still be found");
     at.run("(linked.to = 'B')"); // still unanswered when the rider goes elsewhere
     await at.load("montreal");
     at.run("openLinked()");
