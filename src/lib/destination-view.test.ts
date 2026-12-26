@@ -1,6 +1,7 @@
 /** Where to? What the rider sees from the first letter to the stop to get off at, on the page they load. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { encodePolyline } from "../../scripts/ingest-gtfs.mjs";
 import { files, open, type Files } from "./small-city-testkit";
 
 const HOURLY = Array.from({ length: 17 }, (_, i) => `${String(i + 6).padStart(2, "0")}:00`);
@@ -200,7 +201,38 @@ describe("a destination", () => {
     assert.match(at.see("nav"), /1 à 23:50, Départ Arrivée demain 00:10/);
     at.at("00:05", "20260916");
     assert.match(at.see("nav"), /Arrivée 00:10/, "that is today by now");
-    assert.match(at.see("map-hud"), /23:50 → 00:10 · 20 min/);
+    assert.match(at.run("tripLines(currentTrip())[0]") as string, /^23:50 → 00:10 · 20 min/);
+  });
+
+  it("is guided by one card, which the stops touched on the way come beside", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    at.run("startTrip(0)");
+    assert.match(at.see("nav"), /1 à 08:00, Départ Arrivée 08:20/);
+    assert.equal(at.box("map-hud").hidden, true, "the other card would say the same again");
+    at.run("lookAtStop(findStop('B'))");
+    assert.equal(at.box("map-hud").hidden, false);
+    assert.match(at.see("map-hud"), /^Arrivée · 7\.6 km/);
+    at.run("letGoOfTrip()");
+    assert.match(at.see("map-hud"), /^Vers Arrivée 08:00 → 08:20/, "with the guidance gone, the trip is told here");
+  });
+
+  it("lets the rider point at another start, and goes on when they think better of it", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    at.run("startTrip(0)");
+    at.run("chooseMapOrigin()");
+    assert.equal(at.box("nav").hidden, true, "the button that confirms the place is there now");
+    at.run("(state.camera.lon = 0)");
+    at.press("geo-map-cancel");
+    assert.equal(at.run("Math.abs(state.camera.lon + 71.15) < 0.02"), true, "the map shows the trip again");
+    assert.equal(at.box("nav").hidden, false);
+    at.run("chooseMapOrigin()");
+    at.run("locate()");
+    assert.equal(at.box("nav").hidden, false, "asking the phone instead brings it back too");
+    assert.equal(at.run("state.navigating"), true);
   });
 
   it("is planned anew when a trip under way is ended", async () => {
@@ -427,5 +459,139 @@ describe("the address of a trip", () => {
     there.run("(state.searchPois = [campus], linked = { city: 'quebec', from: null, stop: 'B', to: 'poi:campus' }, openLinked(true))", { campus: CAMPUS });
     assert.equal(there.dest.value, "Université du Test");
     assert.match(there.see("board"), /^Arrivée/);
+  });
+});
+
+describe("the map", () => {
+  it("begins to look for another start at the one there is", async () => {
+    const at = await page();
+    at.run("(prefersReducedMotion = () => true)"); // the camera goes there at once
+    at.run("applyHere(-71.21, 46.81, 'manual', Date.now(), false)");
+    at.write("Arrivée");
+    at.pick();
+    for (const pitch of [0, 0.72]) {
+      at.run("(state.camera.pitch = pitch, fitTrip(currentTrip()), chooseMapOrigin())", { pitch });
+      const { lon, lat } = at.run("screenToWorld(innerWidth / 2, innerHeight / 2, state.camera, innerWidth, innerHeight)") as { lon: number; lat: number };
+      assert.ok(Math.abs(lon + 71.21) < 1e-4 && Math.abs(lat - 46.81) < 1e-4, `${lon}, ${lat} at pitch ${pitch}`);
+    }
+  });
+
+  const PHONE = { matches: true, addEventListener() {} };
+  const rect = (top: number, bottom: number, left = 0, right = 390) => ({ top, bottom, left, right, x: left, y: top, width: right - left, height: bottom - top });
+  const NOWHERE = rect(0, 0, 0, 0);
+
+  it("shows a trip clear of every card that floats over it", async () => {
+    const at = await page();
+    const place = (cards: Record<string, ReturnType<typeof rect>>) => {
+      for (const id of ["status-rail", "geo-ask", "nav", "map-hud"]) at.box(id).getBoundingClientRect = () => cards[id] ?? NOWHERE;
+      at.box("sheet").getBoundingClientRect = () => cards.sheet;
+      at.document.querySelector = (() => ({ getBoundingClientRect: () => rect(10, 64) })) as never;
+    };
+    const open = () => JSON.parse(at.run("JSON.stringify(openMap())") as string);
+
+    at.run("(matchMedia = () => phone)", { phone: PHONE });
+    place({ sheet: rect(420, 844), "status-rail": rect(72, 114, 270) });
+    assert.deepEqual(open(), { x: 0, y: 114, w: 390, h: 306 }, "under the weather and above the sheet");
+    place({ sheet: rect(766, 834), nav: rect(72, 210), "map-hud": rect(670, 754) });
+    assert.deepEqual(open(), { x: 0, y: 210, w: 390, h: 460 }, "between the guidance and the stop that was touched");
+
+    at.run("(matchMedia = () => wide)", { wide: { ...PHONE, matches: false } });
+    place({ sheet: rect(72, 780, 0, 200), nav: rect(560, 690, 0, 200), "geo-ask": rect(72, 116, 210, 330) });
+    assert.deepEqual(open(), { x: 200, y: 116, w: 190, h: 728 }, "beside the column that holds the sheet and its cards");
+  });
+
+  it("brings the whole trip into view when it begins", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    at.run("(state.camera.lon = 0, state.camera.lat = 0, state.userMoved = true)");
+    at.run("startTrip(0)");
+    assert.equal(at.run("Math.abs(state.camera.lon + 71.15) < 0.02"), true, "even after the rider had moved the map away");
+  });
+
+  it("belongs to the trip on show: its stops are named, and the others stand back", async () => {
+    const network = files("quebec", "a", HOURLY, { from: "Gare" });
+    network.atlas.stops.push({ ...network.atlas.stops[0], id: "C", name: "Ailleurs", lon: -71.15, lat: 46.805 });
+    const at = await page("07:45", { network: { quebec: network } });
+    at.run("(stopHasService = () => true)");
+    at.run("applyHere(-71.21, 46.8, 'manual', Date.now(), false)"); // a walk away from where the bus stops
+    at.write("Arrivée");
+    at.pick();
+    at.run("minimizeSheet()");
+    const dot = (id: string) => {
+      const [x, y] = at.run("worldToScreen(findStop(id).lon, findStop(id).lat, state.camera, innerWidth, innerHeight)", { id }) as [number, number];
+      return at.drawn().filter((mark) => mark.what === "dot" && Math.hypot(mark.x - x, mark.y - y) < 1).at(-1)?.alpha;
+    };
+    const names = () => at.drawn().map((mark) => mark.what).filter((what) => what !== "dot");
+    assert.deepEqual([dot("A"), dot("B")], [1, 1]);
+    assert.ok(dot("C")! < 0.5);
+    assert.ok(names().includes("Gare"));
+    assert.equal(names().filter((name) => name === "Arrivée").length, 1, "the destination and the stop beside it share one name");
+    assert.ok(!names().includes("Ailleurs"));
+
+    at.press("dest-clear");
+    assert.equal(dot("C"), 1);
+  });
+
+  it("names where the bus stops, also where the trip starts there", async () => {
+    const at = await page("07:45", { network: { quebec: files("quebec", "a", HOURLY, { from: "Gare" }) } });
+    at.run("(stopHasService = () => true)");
+    at.run("(state.from = findStop('A'))");
+    at.run("(prefersReducedMotion = () => true)"); // the camera goes there at once
+    at.write("Arrivée");
+    at.pick();
+    at.run("minimizeSheet()");
+    at.run("fitTrip(currentTrip())");
+    const names = () => at.drawn().map((mark) => mark.what).filter((what) => what !== "dot");
+    assert.ok(names().includes("Gare"));
+    // A place that only shares the name of the stop is somewhere else, and both are named.
+    at.run("(state.dest = { ...state.dest, id: 'poi:x', lat: state.dest.lat + 0.01 })");
+    assert.equal(names().filter((name) => name === "Arrivée").length, 2);
+  });
+
+  it("shows the line that was asked for, and lets go of it", async () => {
+    const at = await page();
+    at.run("(state.camera.lon = 0)");
+    at.write("1");
+    at.run("selectSearchHit({ kind: 'route', route: state.net.routes.get('quebec-1') }, true)");
+    assert.match(at.see("due"), /^Prochains .*1 .*08:00/);
+    assert.deepEqual([...(at.run("selectedRouteSet()") as Set<string>)], ["quebec-1"]);
+    assert.equal(at.run("Math.abs(state.camera.lon + 71.15) < 0.02"), true, "from end to end");
+    at.run("(state.fusedVehicle = { lon: -71.15, lat: 46.8 })");
+    at.run("chooseLine(null)");
+    assert.equal(at.run("state.fusedVehicle"), null);
+    assert.equal(at.box("due").hidden, true);
+    assert.equal((at.run("selectedRouteSet()") as Set<string>).size, 0);
+  });
+
+  it("frames every branch of a line that the agency files as several routes", async () => {
+    const network = files("quebec", "a", HOURLY);
+    const [line] = network.atlas.routes;
+    network.atlas.routes.push({ ...line, id: "quebec-1b", dirs: [{ ...line.dirs[0], line: encodePolyline([[-71.1, 46.8], [-70.9, 46.8]]) }] });
+    network.trips.patterns.push({ ...network.trips.patterns[0], r: "quebec-1b" });
+    const at = await page("07:45", { network: { quebec: network } });
+    at.run("(state.camera.lon = 0)"); // from afar the camera goes there at once
+    at.run("chooseLine('quebec-1')");
+    assert.deepEqual([...(at.run("selectedRouteSet()") as Set<string>)], ["quebec-1", "quebec-1b"]);
+    assert.equal(at.run("Math.abs(state.camera.lon + 71.05) < 0.02"), true);
+  });
+
+  it("does not keep the line of a trip that has ended", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    for (const end of ["stopTrip()", "letGoOfTrip()"]) {
+      at.run("startTrip(0)");
+      assert.equal(at.run("state.routeId"), "quebec-1");
+      at.run(end);
+      assert.equal(at.run("state.routeId"), null, end);
+      assert.equal(at.box("due").hidden, true, end);
+    }
+  });
+
+  it("is of the city that was asked for from the first moment", async () => {
+    const at = await page("07:45", { query: "?city=montreal", network: { montreal: new Promise<Files>(() => {}) }, wait: false });
+    assert.equal(at.run("state.atlas"), null);
+    assert.equal(at.see("geo-title"), "Centre de Montréal");
   });
 });

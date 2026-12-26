@@ -2,7 +2,7 @@
 import vm from "node:vm";
 import { dayNumber, instantOf } from "../../public/Transit/schedule.js";
 import { encodePolyline } from "../../scripts/ingest-gtfs.mjs";
-import { appPage, pageDocument } from "./app-page-testkit";
+import { appPage, pageDocument, sketch } from "./app-page-testkit";
 
 export const DAY = "20260915";
 const minutes = (clock: string) => Number(clock.split(":")[0]) * 60 + Number(clock.split(":")[1]);
@@ -44,6 +44,8 @@ export async function open(network: Record<string, Files | Error | Promise<Files
     }
   }
   const document = pageDocument(["board", "due", "trips"]);
+  const map = sketch();
+  document.box("stage").getContext = () => map.canvas;
   const asked: string[] = [];
   const context = await appPage({
     document,
@@ -66,6 +68,12 @@ export async function open(network: Record<string, Files | Error | Promise<Files
     see: (id: string) => document.box(id).text,
     box: document.box,
     document,
+    /** What the map shows now. */
+    drawn: () => {
+      map.marks.length = 0;
+      run("draw()");
+      return [...map.marks];
+    },
     /** When all that was on its way has arrived. */
     settled: () => new Promise((done) => setTimeout(done, 5)),
     load: (city: string) => run("loadCity(city)", { city }) as Promise<boolean>,

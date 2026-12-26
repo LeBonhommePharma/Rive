@@ -74,6 +74,7 @@ function setup() {
     detectCity: (lon: number) => lon < -72 ? "montreal" : "quebec",
     loadCity: async (city: string) => { state.city = city; return true; },
     showLoadError: noop,
+    riderPoint: () => ({ lon: state.camera.lon, lat: state.camera.lat }), currentTrip: () => null,
     paintPanCityHint: noop, syncUrl: noop, setAddress: noop, nothingLinked: noop,
   });
   vm.runInContext(`let locationRequest = 0, locationDeadline = 0, userAskedLocation = false, locationHelpWasShown = false;\n${uiHelpers}\n${projectionCode}\n${unprojectionCode}\n${distanceCode}\n${applyHereCode}\n${citySwitchCode}\n${locationCode}`, context);

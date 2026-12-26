@@ -20,6 +20,23 @@ const paper: unknown = new Proxy(() => paper, {
   apply: () => paper,
 });
 
+export type Mark = { what: string; x: number; y: number; alpha: number };
+
+/** A canvas that remembers its dots and its words, where they are and how faint. */
+export function sketch() {
+  const pen: Record<string | symbol, unknown> = { globalAlpha: 1 };
+  const marks: Mark[] = [];
+  const mark = (what: string, x: number, y: number) => marks.push({ what, x, y, alpha: Number(pen.globalAlpha) });
+  const canvas = new Proxy(pen, {
+    get: (_, name) =>
+      name === "arc" ? (x: number, y: number) => mark("dot", x, y)
+        : name === "fillText" ? mark
+          : name in pen ? pen[name] : (paper as Record<string | symbol, unknown>)[name],
+    set: (_, name, value) => ((pen[name] = value), true),
+  });
+  return { canvas, marks };
+}
+
 /** One element of the page: enough of it to be written to, pressed and read back. */
 class Box {
   innerHTML = "";
