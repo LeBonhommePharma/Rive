@@ -532,6 +532,22 @@ describe("the map", () => {
     assert.equal(dot("C"), 1);
   });
 
+  it("names where the bus stops, also where the trip starts there", async () => {
+    const at = await page("07:45", { network: { quebec: files("quebec", "a", HOURLY, { from: "Gare" }) } });
+    at.run("(stopHasService = () => true)");
+    at.run("(state.from = findStop('A'))");
+    at.run("(prefersReducedMotion = () => true)"); // the camera goes there at once
+    at.write("Arrivée");
+    at.pick();
+    at.run("minimizeSheet()");
+    at.run("fitTrip(currentTrip())");
+    const names = () => at.drawn().map((mark) => mark.what).filter((what) => what !== "dot");
+    assert.ok(names().includes("Gare"));
+    // A place that only shares the name of the stop is somewhere else, and both are named.
+    at.run("(state.dest = { ...state.dest, id: 'poi:x', lat: state.dest.lat + 0.01 })");
+    assert.equal(names().filter((name) => name === "Arrivée").length, 2);
+  });
+
   it("shows the line that was asked for, and lets go of it", async () => {
     const at = await page();
     at.run("(state.camera.lon = 0)");

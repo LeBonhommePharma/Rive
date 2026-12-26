@@ -3628,7 +3628,7 @@ function draw() {
       ctx.arc(sx, sy, 6, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      queueLabel("trip:start", atlasText("Départ", "Start"), sx + 11, sy + 4, 12, 119);
+      queueLabel("trip:start", atlasText("Départ", "Start"), sx + 11, sy + 4, 12, 118); // where the bus stops is worth more than this word
     }
   }
   const dest = state.dest;
@@ -3777,10 +3777,9 @@ function draw() {
         end ||
         (!mapBusy && !aside &&
           (metro || heldLabels.has(stop.id) || (!state.sheetOpen && zoom >= 13) || zoom >= 14.4));
-      // The stop beside the destination often has its name, and one of the two is enough.
-      if (wantLabel && !(end && stop.name === dest?.name)) {
+      if (wantLabel) {
         const label = temp ? `${stop.name} · ${atlasText("temporaire", "temporary")}` : stop.name;
-        queueLabel(stop.id, label, x + r + 3, y + 3, temp || metro || end ? 11 : 10, temp ? 110 : picked ? 100 : end ? 90 : metro ? 70 : 40);
+        queueLabel(stop.id, label, x + r + 3, y + 3, temp || metro || end ? 11 : 10, end ? 119 : temp ? 110 : picked ? 100 : metro ? 70 : 40);
       }
     }
   }
