@@ -158,6 +158,34 @@ describe("a destination", () => {
     at.run("minimizeSheet()");
     assert.match(at.see("map-hud"), /^Vers Arrivée Aucun trajet en transport en commun à 23:30\..* En auto · ≈ 13 min/);
     assert.doesNotMatch(at.see("map-hud"), /→/);
+
+    // Nor a walk, when it is all there is.
+    at.run("(state.here = { lon: -71.115, lat: 46.8, source: 'manual' }, startMoved(), minimizeSheet())");
+    assert.match(at.see("trips"), /Aucun trajet en transport en commun/);
+    assert.match(at.see("map-hud"), /^Vers Arrivée Aucun trajet en transport en commun à 23:30\..* À pied · 23:30 → /);
+  });
+
+  it("goes back to public transit once there is some, unless the rider picked the car", async () => {
+    const at = await page("23:30", { network: { quebec: files("quebec", "a", ["08:00"], { end: "20260916" }) } });
+    at.type("08:30");
+    at.write("Arrivée");
+    at.pick();
+    assert.equal(at.run("currentTrip().id"), "road", "nothing else goes there after half past eight tomorrow");
+    at.type("07:45");
+    assert.match(at.run("currentTrip().legs.map((leg) => leg.kind).join()") as string, /transit/);
+  });
+
+  it("keeps the day of a trip under way when midnight passes", async () => {
+    const at = await page("23:45", { network: { quebec: files("quebec", "a", ["23:50"]) } });
+    at.write("Arrivée");
+    at.pick();
+    assert.match(at.see("trips"), /23:50 → 00:10/);
+    at.run("startTrip(0)");
+    assert.match(at.see("nav"), /1 à 23:50, Départ Arrivée demain 00:10/);
+    at.at("00:05", "20260916");
+    at.run("paintNav()");
+    assert.match(at.see("nav"), /Arrivée 00:10/, "that is today by now");
+    assert.match(at.see("map-hud"), /23:50 → 00:10 · 20 min/);
   });
 
   it("is planned anew when a trip under way is ended", async () => {
@@ -269,10 +297,28 @@ describe("the address of a trip", () => {
     assert.equal(at.run("state.dest.id"), "B");
     at.addresses.length = 0;
     at.gone("?city=quebec");
-    assert.deepEqual([at.run("state.dest"), at.run("state.stop"), at.dest.value], [null, null, ""]);
+    assert.deepEqual([at.run("state.dest"), at.run("state.stop"), at.run("state.from"), at.dest.value], [null, null, null, ""]);
     assert.deepEqual(at.addresses, [], "the address leads");
+    at.write("Dép"); // typed, and left at that
     at.gone("?city=quebec&to=B");
-    assert.match(at.see("trips"), /08:00 → 08:20/);
+    assert.match(at.see("trips"), /depuis le centre de quebec, par défaut\. 08:00 → 08:20/i);
+    assert.equal(at.dest.value, "Arrivée");
+    at.gone("?city=quebec&from=A&to=B");
+    assert.match(at.see("trips"), /depuis l’arrêt Départ\./, "another start is another trip");
+    at.gone("?city=quebec&to=B");
+    assert.match(at.see("trips"), /depuis le centre/);
+  });
+
+  it("does not name a stop the trip no longer leaves from, nor where the rider is", async () => {
+    const at = await page();
+    at.run("openStop(findStop('A'))");
+    at.write("Arrivée");
+    at.pick();
+    at.act("close");
+    assert.equal(at.addresses.at(-1), "replace ?city=quebec&from=A&to=B");
+    at.run("applyHere(-71.199, 46.8, 'manual', Date.now(), false)");
+    assert.match(at.see("trips"), /depuis ton départ choisi/);
+    assert.equal(at.addresses.at(-1), "replace ?city=quebec&to=B");
   });
 
   it("is left as it came until there is something to say", async () => {

@@ -1966,8 +1966,9 @@ function syncUrl(step = false) {
 }
 
 function setAddress(query, step = false) {
-  if (goingBack) return;
-  address = `?${new URLSearchParams(query)}`;
+  const next = `?${new URLSearchParams(query)}`;
+  if (goingBack || (next === address && !step)) return;
+  address = next;
   try {
     const further = step && !history.state?.rive;
     history[further ? "pushState" : "replaceState"](further ? { rive: true } : history.state, "", address);
@@ -2226,6 +2227,7 @@ function applyHere(lon, lat, source, at, follow, accuracy) {
     if (state.routeId) renderDue();
     // The trip under way stays the one the rider chose.
     if (state.dest && !state.navigating) openPlan(state.dest, !asked && source !== "manual");
+    if (state.dest) syncUrl();
     if (state.navigating) {
       state.camera.zoom = Math.max(state.camera.zoom, 15);
       paintNav();
@@ -2661,9 +2663,14 @@ function noRideText() {
   );
 }
 
-/** "demain " in front of a minute of the schedule that is not today's. */
+/** The clock whose minutes the trips on show are counted in. A trip under way keeps its own past midnight. */
+function tripClock() {
+  return plannedFor?.clock || currentClock();
+}
+
+/** "demain " in front of a minute of a trip that is not today's. */
 function minuteDay(minute) {
-  return dayWord(currentClock().origin + minute * 60_000);
+  return dayWord(tripClock().origin + minute * 60_000);
 }
 
 function ownWay(trip) {
@@ -2675,17 +2682,17 @@ function ownWay(trip) {
  * and the bus to be at the stop for. A trip on one's own says how, and a car never passes for a bus.
  */
 function tripLines(trip) {
-  const clock = currentClock();
-  const own = trip.other ? [`${ownWay(trip)} · ≈ ${trip.minutes} min`] : null;
-  if (own) return state.trips.some((other) => tripRides(other).length > 0) ? own : [noRideText(), ...own];
+  const clock = tripClock();
   const [ride] = tripRides(trip);
   const window = `${minuteDay(trip.leave)}${showTime(clock, trip.leave)} → ${showTime(clock, trip.arrive)} · ${trip.arrive - trip.leave} min`;
-  return ride ? [window, rideStart(ride)] : [`${ownWay(trip)} · ${window}`];
+  if (ride) return [window, rideStart(ride)];
+  const own = `${ownWay(trip)} · ${trip.other ? `≈ ${trip.minutes} min` : window}`;
+  return state.trips.some((other) => tripRides(other).length > 0) ? [own] : [noRideText(), own];
 }
 
 /** "805 à 08:20, T. D'Youville": the bus to be at the stop for. */
 function rideStart(leg) {
-  const time = showTime(currentClock(), leg.depart);
+  const time = showTime(tripClock(), leg.depart);
   return `${leg.shortName} ${minuteDay(leg.depart)}${atlasText("à", "at")} ${time}${leg.from?.name ? `, ${leg.from.name}` : ""}`;
 }
 
@@ -2709,7 +2716,7 @@ function tripStrip(trip) {
 /** One way to get there. Every card says when to leave and when one arrives; the picked one says each step. */
 function tripCard(trip, i, destName) {
   const on = i === state.tripIndex;
-  const clock = currentClock();
+  const clock = tripClock();
   const time = (minutes) => showTime(clock, minutes);
   let head;
   let about;
@@ -2717,7 +2724,7 @@ function tripCard(trip, i, destName) {
     head = `<span class="wait">${ownWay(trip)}</span><span class="trip-min">≈ ${trip.minutes} min</span>`;
     about = `<div class="gap">${formatMeters(trip.legs[0].meters)} ${atlasText("à vol d’oiseau, durée estimée", "as the crow flies, estimated time")}</div>`;
   } else {
-    const soon = trip.leave - clock.now;
+    const soon = trip.leave - Math.round((currentClock().origin - clock.origin) / 60_000) - currentClock().now;
     const leave = state.at !== null ? "" : soon > 0 ? `${atlasText("Pars dans", "Leave in")} ${formatRelative(soon)}` : atlasText("Pars maintenant", "Leave now");
     const gap = trip.gap > 0 ? atlasText(`Arrive ${trip.gap} min plus tard`, `Arrives ${trip.gap} min later`) : atlasText("Arrive en premier", "Arrives first");
     // The lead already says which day was asked about.
@@ -2794,7 +2801,7 @@ function paintNav() {
   nav.hidden = false;
   nav.innerHTML = `<div class="nav-step">${escapeHtml(step)}</div>
     ${ride?.kind === "transit" ? `<div class="nav-meta">${escapeHtml(rideStart(ride))}</div>` : ""}
-    <div class="nav-meta">${atlasText("Arrivée", "Arrival")} ${minuteDay(trip.arrive)}${showTime(currentClock(), trip.arrive)} · ${escapeHtml(state.dest?.name || "")}</div>
+    <div class="nav-meta">${atlasText("Arrivée", "Arrival")} ${minuteDay(trip.arrive)}${showTime(tripClock(), trip.arrive)} · ${escapeHtml(state.dest?.name || "")}</div>
     <button type="button" id="nav-stop">${atlasText("Fin", "End")}</button>`;
   const stop = document.getElementById("nav-stop");
   if (stop) stop.onclick = () => stopTrip();
@@ -2894,8 +2901,8 @@ function openPlan(destStop, quiet) {
   const itineraries = planFromHere(from, destStop, clock);
   const destHits = document.getElementById("dest-hits");
   if (destHits && !quiet) destHits.innerHTML = "";
-  // The card the rider picked stays picked, wherever a new minute ranks it.
-  const picked = quiet ? itineraries.findIndex((trip) => trip.id === currentTrip()?.id) : -1;
+  // The card the rider picked stays picked, wherever a new minute ranks it. A car that came first for want of anything else was no pick.
+  const picked = quiet && !(state.tripIndex === 0 && currentTrip()?.other) ? itineraries.findIndex((trip) => trip.id === currentTrip()?.id) : -1;
   state.trips = itineraries;
   state.tripIndex = Math.max(0, picked);
   renderTrips(quiet);
@@ -4496,10 +4503,12 @@ function followAddress() {
   const { city, visit } = resolveCityRequest(query.get("city") || "");
   const [from, stop, to] = ["from", "stop", "to"].map((name) => query.get(name));
   goingBack = true;
-  if (state.dest && state.dest.id !== to) clearField("dest");
+  // What is on show goes, half-typed searches too, and comes back as the address has it.
+  clearField("dest");
   if (state.stop && state.stop.id !== stop) closeBoard();
   if (city && (city !== state.city || (visit?.id ?? "") !== state.visitId)) switchCity(city, visit);
-  if (to && !state.dest) state.from = null;
+  state.from = to ? null : state.stop;
+  startMoved();
   linked = { city, from, stop, to };
   if (!city || city === state.city) openLinked();
   goingBack = false;

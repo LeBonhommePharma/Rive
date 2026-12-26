@@ -559,7 +559,7 @@ test("atlas rendered trip cards say when to leave, when each arrives, and how mu
   const app = setup();
   Object.assign(app.element("trips"), { querySelectorAll: () => [] });
   Object.assign(app.context, {
-    escapeHtml, originDescription: () => "origin", currentClock: () => ({ now: 720 }), whenText: () => "à 12:00", dayWord: () => "",
+    escapeHtml, originDescription: () => "origin", currentClock: () => ({ now: 720, origin: 0 }), whenText: () => "à 12:00", dayWord: () => "", plannedFor: null,
     showTime: (_: unknown, minutes: number) => `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, "0")}`,
     formatRelative: (wait: number) => `${wait} min`,
   });
