@@ -1825,14 +1825,18 @@ function chooseLine(routeId) {
   state.routeId = routeId;
   renderLines();
   renderDue();
-  const route = state.trips.length ? null : state.net?.routes.get(routeId);
-  if (route) frame((route.dirs || []).flatMap((dir) => routeGeometry(dir.line)));
+  // An agency can file one line as several routes. They light up together, so they are framed together.
+  if (state.net && routeId && !state.trips.length) {
+    const lit = state.atlas.routes.filter((route) => selectedRouteSet().has(route.id));
+    frame(lit.flatMap((route) => (route.dirs || []).flatMap((dir) => routeGeometry(dir.line))));
+  }
   requestDraw();
 }
 
 function renderDue() {
   const box = document.getElementById("due");
   if (!box || !state.net || !state.routeId) {
+    state.fusedVehicle = null; // the vehicle was that line's
     if (box) box.hidden = true;
     return;
   }

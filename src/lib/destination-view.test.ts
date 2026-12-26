@@ -1,6 +1,7 @@
 /** Where to? What the rider sees from the first letter to the stop to get off at, on the page they load. */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { encodePolyline } from "../../scripts/ingest-gtfs.mjs";
 import { files, open, type Files } from "./small-city-testkit";
 
 const HOURLY = Array.from({ length: 17 }, (_, i) => `${String(i + 6).padStart(2, "0")}:00`);
@@ -556,9 +557,23 @@ describe("the map", () => {
     assert.match(at.see("due"), /^Prochains .*1 .*08:00/);
     assert.deepEqual([...(at.run("selectedRouteSet()") as Set<string>)], ["quebec-1"]);
     assert.equal(at.run("Math.abs(state.camera.lon + 71.15) < 0.02"), true, "from end to end");
+    at.run("(state.fusedVehicle = { lon: -71.15, lat: 46.8 })");
     at.run("chooseLine(null)");
+    assert.equal(at.run("state.fusedVehicle"), null);
     assert.equal(at.box("due").hidden, true);
     assert.equal((at.run("selectedRouteSet()") as Set<string>).size, 0);
+  });
+
+  it("frames every branch of a line that the agency files as several routes", async () => {
+    const network = files("quebec", "a", HOURLY);
+    const [line] = network.atlas.routes;
+    network.atlas.routes.push({ ...line, id: "quebec-1b", dirs: [{ ...line.dirs[0], line: encodePolyline([[-71.1, 46.8], [-70.9, 46.8]]) }] });
+    network.trips.patterns.push({ ...network.trips.patterns[0], r: "quebec-1b" });
+    const at = await page("07:45", { network: { quebec: network } });
+    at.run("(state.camera.lon = 0)"); // from afar the camera goes there at once
+    at.run("chooseLine('quebec-1')");
+    assert.deepEqual([...(at.run("selectedRouteSet()") as Set<string>)], ["quebec-1", "quebec-1b"]);
+    assert.equal(at.run("Math.abs(state.camera.lon + 71.05) < 0.02"), true);
   });
 
   it("does not keep the line of a trip that has ended", async () => {
