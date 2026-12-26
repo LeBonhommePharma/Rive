@@ -1411,6 +1411,7 @@ function repaintTimes() {
   renderDue();
   if (watched === "line") pulseFromSelectedLine();
   if (state.dest && !state.navigating) openPlan(state.dest, true);
+  if (state.navigating) paintNav();
   paintMapHud();
 }
 
@@ -2423,6 +2424,7 @@ function confirmMapOrigin() {
   state.geoError = null;
   state.cityLocked = false;
   state.visitId = "";
+  if (state.navigating) letGoOfTrip(); // it was a trip from somewhere else
   if (state.dest) state.userMoved = false; // the map shows the trip from there
   applyHere(lon, lat, "manual", Date.now(), false);
   paintGeoAsk();
@@ -2799,10 +2801,10 @@ function paintNav() {
   const step = !leg ? tripMix(trip) : navStepLabel(leg);
   const ride = leg?.kind === "transit" ? leg : trip.legs[trip.legs.indexOf(leg) + 1];
   nav.hidden = false;
-  nav.innerHTML = `<div class="nav-step">${escapeHtml(step)}</div>
+  setHtml(nav, `<div class="nav-step">${escapeHtml(step)}</div>
     ${ride?.kind === "transit" ? `<div class="nav-meta">${escapeHtml(rideStart(ride))}</div>` : ""}
     <div class="nav-meta">${atlasText("Arrivée", "Arrival")} ${minuteDay(trip.arrive)}${showTime(tripClock(), trip.arrive)} · ${escapeHtml(state.dest?.name || "")}</div>
-    <button type="button" id="nav-stop">${atlasText("Fin", "End")}</button>`;
+    <button type="button" id="nav-stop">${atlasText("Fin", "End")}</button>`);
   const stop = document.getElementById("nav-stop");
   if (stop) stop.onclick = () => stopTrip();
 }
@@ -2952,6 +2954,7 @@ function openStop(stop) {
 
 /** The trip on show leaves from this stop instead. */
 function leaveFrom(stop) {
+  if (state.navigating) letGoOfTrip();
   state.from = stop;
   paintBoard(stop);
   startMoved(true);

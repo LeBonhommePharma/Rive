@@ -140,6 +140,20 @@ describe("a destination", () => {
     assert.doesNotMatch(at.see("board"), /Partir d’ici/);
   });
 
+  it("ends the trip under way when the rider leaves from somewhere else", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    for (const elsewhere of ["leaveFrom(findStop('A'))", "confirmMapOrigin()"]) {
+      at.run("startTrip(0)");
+      assert.equal(at.box("nav").hidden, false);
+      at.run(elsewhere);
+      assert.equal(at.run("state.navigating"), false, elsewhere);
+      assert.equal(at.box("nav").hidden, true, elsewhere);
+    }
+    assert.match(at.see("trips"), /depuis ton départ choisi/);
+  });
+
   it("says which day, wherever the trip is shown", async () => {
     const at = await page("23:30");
     at.write("Arrivée");
@@ -183,7 +197,6 @@ describe("a destination", () => {
     at.run("startTrip(0)");
     assert.match(at.see("nav"), /1 à 23:50, Départ Arrivée demain 00:10/);
     at.at("00:05", "20260916");
-    at.run("paintNav()");
     assert.match(at.see("nav"), /Arrivée 00:10/, "that is today by now");
     assert.match(at.see("map-hud"), /23:50 → 00:10 · 20 min/);
   });
