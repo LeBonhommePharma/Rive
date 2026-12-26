@@ -1183,9 +1183,10 @@ function paintMapHud() {
     setHtml(hud, "");
     return;
   }
-  hud.hidden = false;
   const trip = state.dest ? currentTrip() : null;
-  const heading = trip
+  // A trip under way has its own card, so this one is left for the stops the rider touches.
+  const guided = Boolean(trip && state.navigating);
+  const heading = trip && !guided
     ? `<div class="hud-title">${atlasText("Vers", "To")} ${escapeHtml(state.dest.name)}</div>
     ${tripLines(trip).map((line) => `<div class="hud-due">${escapeHtml(line)}</div>`).join("")}`
     : "";
@@ -1193,6 +1194,7 @@ function paintMapHud() {
   const stop = state.stop && !(trip && state.stop === state.from)
     ? state.stop
     : !trip && state.atlas && riderPoint() ? nearbyStops(liveStops(), riderPoint(), 400, 1)[0] : null;
+  hud.hidden = guided && !stop;
   if (trip && !stop) {
     setHtml(hud, heading);
     return;
@@ -1211,7 +1213,7 @@ function paintMapHud() {
     : state.dest
       ? `${atlasText("Vers", "To")} ${state.dest.name}`
       : atlasText("Carte", "Map");
-  setHtml(hud, `${heading}<div class="hud-title${trip ? " hud-stop" : ""}">${escapeHtml(title)}</div>
+  setHtml(hud, `${heading}<div class="hud-title${heading ? " hud-stop" : ""}">${escapeHtml(title)}</div>
     <div class="hud-due">${escapeHtml(dueLine)}</div>`);
 }
 
@@ -1293,7 +1295,7 @@ function paintPlaceholder() {
 function paintCityButtons() {
   document.querySelectorAll("[data-city]").forEach((button) => {
     const visit = button.dataset.visit || "";
-    const on = visit ? state.visitId === visit : button.dataset.city === state.city && !state.visitId;
+    const on = visit ? state.visitId === visit : button.dataset.city === cityOnShow() && !state.visitId;
     button.classList.toggle("on", on);
   });
 }
@@ -1900,6 +1902,7 @@ function letGoOfTrip() {
     broadcastPulse(livePulseEnd());
   }
   paintNav();
+  paintMapHud();
 }
 
 /** Empties one of the two search fields, and lets go of what it had found. */
@@ -2329,7 +2332,13 @@ const LOCATION_COPY = {
 /** The place whose middle stands in for a start nobody has given: the city on screen, or the district picked in it. */
 function centrePlace() {
   const visit = CITY_VISITS.find((item) => item.id === state.visitId);
-  return visit ? visit.label : state.cityNames?.[state.city] || state.city;
+  const city = cityOnShow();
+  return visit ? visit.label : state.cityNames?.[city] || city;
+}
+
+/** The city on the map, or the one on its way while the map has none yet. */
+function cityOnShow() {
+  return state.atlas ? state.city : state.wantedCity || state.city;
 }
 
 function locationCopy() {
@@ -2401,6 +2410,7 @@ function paintGeoAsk() {
     el.textContent = state.selectingOrigin ? copy.confirm : searching ? copy.searching : failure ? copy.retryLocation : gps ? copy.recenter : copy.locate;
     el.title = state.selectingOrigin ? copy.confirmHint : copy.locateHint;
   }
+  paintNav(); // the guidance steps aside for the button that confirms a place on the map
   paintHereButton();
   requestDraw();
 }
@@ -2584,10 +2594,17 @@ function openMap() {
   sheet.style.transition = "none";
   const box = sheet.getBoundingClientRect();
   sheet.style.transition = moving;
-  const top = document.querySelector(".cities")?.getBoundingClientRect().bottom ?? 0;
+  // Cards float over the map too. One that is hidden measures nothing.
+  const card = (id) => document.getElementById(id)?.getBoundingClientRect?.();
+  const under = (ids) =>
+    Math.max(document.querySelector(".cities")?.getBoundingClientRect().bottom ?? 0, ...ids.map((id) => card(id)?.bottom ?? 0));
   // The same width as in the stylesheet: below it the sheet lies at the foot of the page, above it at the side.
-  const free = matchMedia("(max-width: 640px)").matches
-    ? { x: 0, y: top, w: innerWidth, h: box.top - top }
+  const phone = matchMedia("(max-width: 640px)").matches;
+  const top = under(phone ? ["status-rail", "geo-ask", "nav"] : ["status-rail", "geo-ask"]);
+  const hud = phone ? card("map-hud") : null;
+  const foot = hud?.height ? Math.min(hud.top, box.top) : box.top;
+  const free = phone
+    ? { x: 0, y: top, w: innerWidth, h: foot - top }
     : { x: box.right, y: top, w: innerWidth - box.right, h: innerHeight - top };
   return free.w > 0 && free.h > 0 ? free : all;
 }
@@ -2765,7 +2782,7 @@ function tripSteps(trip, destName, time) {
       return step("ride", leg.depart, `<div class="step-line">${lineBadge(leg)}<span>${escapeHtml(leg.headsign)}</span></div>
         <div class="times">${atlasText("Monte à", "Board at")} ${escapeHtml(leg.from.name)}</div>
         <div class="times">${count} · ${leg.minutes} min</div>
-        <div class="times">${atlasText("Descends à", "Get off at")} ${escapeHtml(leg.to.name)}, ${time(leg.arrive)}</div>`);
+        <div class="times">${atlasText("Descends à", "Get off at")} ${escapeHtml(leg.to.name)}, ${time(leg.arrive).replace(" ", "\u00a0")}</div>`);
     }
     if (leg.change) return step("walk", leg.start, `<div>${escapeHtml(leg.label)}</div>`);
     const to = trip.legs[i + 1]?.from?.name || destName;
@@ -2801,7 +2818,7 @@ function currentLeg() {
 function paintNav() {
   const nav = document.getElementById("nav");
   if (!nav) return;
-  if (!state.navigating || !currentTrip()) {
+  if (!state.navigating || !currentTrip() || state.selectingOrigin) {
     nav.hidden = true;
     nav.innerHTML = "";
     return;
@@ -2833,6 +2850,7 @@ function startTrip(index) {
     askHeadingPermission();
   }
   paintNav();
+  fitTrip(trip); // in all of the map there is, now that the sheet has made room
   pulseFromTrip(trip);
   requestDraw();
 }
@@ -3394,6 +3412,10 @@ function flushLabels(ink, zoom) {
   const next = new Set();
   const cap = zoom < 12.6 ? 8 : zoom < 13.4 ? 18 : 56;
   ctx.fillStyle = ink;
+  // The page's own colour around each name, so that a line behind it does not strike it through.
+  ctx.strokeStyle = (paint || refreshPaint()).stage;
+  ctx.lineWidth = 3;
+  ctx.lineJoin = "round";
   ctx.globalAlpha = 0.92;
   for (const c of labelQueue) {
     if (next.size >= cap && !held.has(c.id) && c.pri < 80) continue;
@@ -3408,6 +3430,7 @@ function flushLabels(ink, zoom) {
     }
     if (hit) continue;
     setLabelFont(c.size);
+    ctx.strokeText(c.text, c.x, c.y);
     ctx.fillText(c.text, c.x, c.y);
     labelBoxes.push({ x: c.x, y: c.y - th, w: tw, h: th });
     next.add(c.id);
@@ -3686,20 +3709,26 @@ function draw() {
     ctx.arc(fx, fy, 4.5, 0, Math.PI * 2);
     ctx.fill();
   }
-  if (showMetroStops) {
+  const rides = trip ? tripRides(trip) : [];
+  const onTrip = new Set(rides.flatMap((ride) => ride.stopIds || []));
+  // Where to board and where to get off, in sight from however far away.
+  const ends = new Set(rides.flatMap((ride) => [ride.stopIds?.[0], ride.stopIds?.at(-1)]));
+  if (showMetroStops || ends.size) {
     for (const stop of liveStops()) {
       if (stop.kind === 2) continue;
       if (!stop.temporary && !stopHasService(stop)) continue;
-      if (stop.kind !== 1 && !showBusStops && !stop.temporary) continue;
+      const end = ends.has(stop.id);
+      if (!end && (!showMetroStops || (stop.kind !== 1 && !showBusStops && !stop.temporary))) continue;
       const picked = state.stop && state.stop.id === stop.id;
       const metro = stop.kind === 1;
       const temp = Boolean(stop.temporary);
-      if (mapBusy && !picked && !metro && !temp) continue;
+      if (mapBusy && !picked && !metro && !temp && !end) continue;
+      const aside = trip && !picked && !temp && !onTrip.has(stop.id);
       const alt = temp ? 10 : 0;
       const [x, y] = worldToScreen(stop.lon, stop.lat, cam, w, h, alt);
       if (x < -10 || y < -10 || x > w + 10 || y > h + 10) continue;
-      const r = temp ? 7 : picked ? 6.2 : metro ? 5.2 : 3.8;
-      if (metro && pitch > 0.15 && !mapBusy) {
+      const r = temp ? 7 : picked ? 6.2 : metro ? 5.2 : end ? 5 : 3.8;
+      if (metro && pitch > 0.15 && !mapBusy && !aside) {
         const [ux, uy] = worldToScreen(stop.lon, stop.lat, cam, w, h, METRO_DEPTH_M);
         ctx.globalAlpha = 0.55;
         ctx.strokeStyle = theme.tunnelHi;
@@ -3718,7 +3747,7 @@ function draw() {
         ctx.lineWidth = 1.4;
         ctx.stroke();
       }
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = aside ? 0.2 : 1;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fillStyle = temp || picked ? gold : metro ? theme.metro : theme.dot;
@@ -3729,11 +3758,13 @@ function draw() {
       const wantLabel =
         picked ||
         temp ||
-        (!mapBusy &&
+        end ||
+        (!mapBusy && !aside &&
           (metro || heldLabels.has(stop.id) || (!state.sheetOpen && zoom >= 13) || zoom >= 14.4));
-      if (wantLabel) {
+      // The stop beside the destination often has its name, and one of the two is enough.
+      if (wantLabel && !(end && stop.name === dest?.name)) {
         const label = temp ? `${stop.name} · ${atlasText("temporaire", "temporary")}` : stop.name;
-        queueLabel(stop.id, label, x + r + 3, y + 3, temp || metro ? 11 : 10, temp ? 110 : picked ? 100 : metro ? 70 : 40);
+        queueLabel(stop.id, label, x + r + 3, y + 3, temp || metro || end ? 11 : 10, temp ? 110 : picked ? 100 : end ? 90 : metro ? 70 : 40);
       }
     }
   }
@@ -4502,6 +4533,7 @@ const bootVisit = bootResolved.visit;
 linked = { city: bootResolved.city, from: boot.get("from"), stop: boot.get("stop"), to: boot.get("to") };
 state.cityLocked = Boolean(boot.get("city"));
 state.visitId = bootVisit ? bootVisit.id : "";
+state.wantedCity = bootCity;
 paintCityButtons();
 bindCityButtons();
 fillClockInput();

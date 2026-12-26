@@ -200,7 +200,36 @@ describe("a destination", () => {
     assert.match(at.see("nav"), /1 à 23:50, Départ Arrivée demain 00:10/);
     at.at("00:05", "20260916");
     assert.match(at.see("nav"), /Arrivée 00:10/, "that is today by now");
-    assert.match(at.see("map-hud"), /23:50 → 00:10 · 20 min/);
+    assert.match(at.run("tripLines(currentTrip())[0]") as string, /^23:50 → 00:10 · 20 min/);
+  });
+
+  it("is guided by one card, which the stops touched on the way come beside", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    at.run("startTrip(0)");
+    assert.match(at.see("nav"), /1 à 08:00, Départ Arrivée 08:20/);
+    assert.equal(at.box("map-hud").hidden, true, "the other card would say the same again");
+    at.run("lookAtStop(findStop('B'))");
+    assert.equal(at.box("map-hud").hidden, false);
+    assert.match(at.see("map-hud"), /^Arrivée · 7\.6 km/);
+    at.run("letGoOfTrip()");
+    assert.match(at.see("map-hud"), /^Vers Arrivée 08:00 → 08:20/, "with the guidance gone, the trip is told here");
+  });
+
+  it("lets the rider point at another start, and goes on when they think better of it", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    at.run("startTrip(0)");
+    at.run("chooseMapOrigin()");
+    assert.equal(at.box("nav").hidden, true, "the button that confirms the place is there now");
+    at.press("geo-map-cancel");
+    assert.equal(at.box("nav").hidden, false);
+    at.run("chooseMapOrigin()");
+    at.run("locate()");
+    assert.equal(at.box("nav").hidden, false, "asking the phone instead brings it back too");
+    assert.equal(at.run("state.navigating"), true);
   });
 
   it("is planned anew when a trip under way is ended", async () => {
@@ -427,5 +456,70 @@ describe("the address of a trip", () => {
     there.run("(state.searchPois = [campus], linked = { city: 'quebec', from: null, stop: 'B', to: 'poi:campus' }, openLinked(true))", { campus: CAMPUS });
     assert.equal(there.dest.value, "Université du Test");
     assert.match(there.see("board"), /^Arrivée/);
+  });
+});
+
+describe("the map", () => {
+  const PHONE = { matches: true, addEventListener() {} };
+  const rect = (top: number, bottom: number, left = 0, right = 390) => ({ top, bottom, left, right, x: left, y: top, width: right - left, height: bottom - top });
+  const NOWHERE = rect(0, 0, 0, 0);
+
+  it("shows a trip clear of every card that floats over it", async () => {
+    const at = await page();
+    const place = (cards: Record<string, ReturnType<typeof rect>>) => {
+      for (const id of ["status-rail", "geo-ask", "nav", "map-hud"]) at.box(id).getBoundingClientRect = () => cards[id] ?? NOWHERE;
+      at.box("sheet").getBoundingClientRect = () => cards.sheet;
+      at.document.querySelector = (() => ({ getBoundingClientRect: () => rect(10, 64) })) as never;
+    };
+    const open = () => JSON.parse(at.run("JSON.stringify(openMap())") as string);
+
+    at.run("(matchMedia = () => phone)", { phone: PHONE });
+    place({ sheet: rect(420, 844), "status-rail": rect(72, 114, 270) });
+    assert.deepEqual(open(), { x: 0, y: 114, w: 390, h: 306 }, "under the weather and above the sheet");
+    place({ sheet: rect(766, 834), nav: rect(72, 210), "map-hud": rect(670, 754) });
+    assert.deepEqual(open(), { x: 0, y: 210, w: 390, h: 460 }, "between the guidance and the stop that was touched");
+
+    at.run("(matchMedia = () => wide)", { wide: { ...PHONE, matches: false } });
+    place({ sheet: rect(72, 780, 0, 200), nav: rect(560, 690, 0, 200), "geo-ask": rect(72, 116, 210, 330) });
+    assert.deepEqual(open(), { x: 200, y: 116, w: 190, h: 728 }, "beside the column that holds the sheet and its cards");
+  });
+
+  it("brings the whole trip into view when it begins", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    at.run("(state.camera.lon = 0, state.camera.lat = 0, state.userMoved = true)");
+    at.run("startTrip(0)");
+    assert.equal(at.run("Math.abs(state.camera.lon + 71.15) < 0.02"), true, "even after the rider had moved the map away");
+  });
+
+  it("belongs to the trip on show: its stops are named, and the others stand back", async () => {
+    const network = files("quebec", "a", HOURLY, { from: "Gare" });
+    network.atlas.stops.push({ ...network.atlas.stops[0], id: "C", name: "Ailleurs", lon: -71.15, lat: 46.805 });
+    const at = await page("07:45", { network: { quebec: network } });
+    at.run("(stopHasService = () => true)");
+    at.run("applyHere(-71.21, 46.8, 'manual', Date.now(), false)"); // a walk away from where the bus stops
+    at.write("Arrivée");
+    at.pick();
+    at.run("minimizeSheet()");
+    const dot = (id: string) => {
+      const [x, y] = at.run("worldToScreen(findStop(id).lon, findStop(id).lat, state.camera, innerWidth, innerHeight)", { id }) as [number, number];
+      return at.drawn().filter((mark) => mark.what === "dot" && Math.hypot(mark.x - x, mark.y - y) < 1).at(-1)?.alpha;
+    };
+    const names = () => at.drawn().map((mark) => mark.what).filter((what) => what !== "dot");
+    assert.deepEqual([dot("A"), dot("B")], [1, 1]);
+    assert.ok(dot("C")! < 0.5);
+    assert.ok(names().includes("Gare"));
+    assert.equal(names().filter((name) => name === "Arrivée").length, 1, "the destination and the stop beside it share one name");
+    assert.ok(!names().includes("Ailleurs"));
+
+    at.press("dest-clear");
+    assert.equal(dot("C"), 1);
+  });
+
+  it("is of the city that was asked for from the first moment", async () => {
+    const at = await page("07:45", { query: "?city=montreal", network: { montreal: new Promise<Files>(() => {}) }, wait: false });
+    assert.equal(at.run("state.atlas"), null);
+    assert.equal(at.see("geo-title"), "Centre de Montréal");
   });
 });
