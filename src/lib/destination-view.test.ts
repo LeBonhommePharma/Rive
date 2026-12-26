@@ -138,6 +138,8 @@ describe("a destination", () => {
     assert.equal(at.see("geo-title"), "Départ");
     assert.match(at.see("trips"), /depuis l’arrêt Départ/);
     assert.doesNotMatch(at.see("board"), /Partir d’ici/);
+    at.press("dest-clear");
+    assert.match(at.see("board"), /Y aller Passages/, "with no trip there is no other start to offer");
   });
 
   it("ends the trip under way when the rider leaves from somewhere else", async () => {
@@ -278,6 +280,24 @@ describe("the destination field", () => {
     assert.match(at.see("dest-hits"), /Arrivée/);
   });
 
+  it("finds a place that comes in after the stops", async () => {
+    const at = await page();
+    at.write("univ");
+    assert.match(at.see("dest-hits"), /Aucun résultat/);
+    at.run("(loadPois = async () => { state.searchPois = [campus]; }, loadRealtime = loadBikes = async () => {}, loadSurroundings('quebec'))", { campus: CAMPUS });
+    await at.settled();
+    assert.match(at.see("dest-hits"), /Université du Test/);
+  });
+
+  it("gives way to a stop touched on the map, and comes back when it is touched again", async () => {
+    const at = await page();
+    at.write("Arr");
+    at.run("openStop(findStop('A'))");
+    assert.equal(at.see("dest-hits"), "", "what it found would hide the board");
+    at.dest.fire("focus");
+    assert.match(at.see("dest-hits"), /Arrivée/);
+  });
+
   it("does not go on waiting for a schedule that is not coming", async () => {
     const at = await page("07:45", { network: { quebec: new Error("503") as never }, wait: false });
     at.write("Arr");
@@ -298,6 +318,27 @@ describe("the address of a trip", () => {
     at.write("Arrivée");
     at.pick();
     assert.equal(at.addresses.at(-1), "replace ?city=quebec&to=B", "one step, however many destinations are tried");
+  });
+
+  it("leads back to the board the rider came from", async () => {
+    const at = await page();
+    at.run("openStop(findStop('B'))");
+    at.addresses.length = 0;
+    at.act("go");
+    assert.deepEqual(at.addresses, ["push ?city=quebec&to=B"], "the step before still names the stop");
+    at.gone("?city=quebec&stop=B");
+    assert.match(at.see("board"), /^Arrivée Y aller Passages/);
+  });
+
+  it("leads back to a city although another is on its way", async () => {
+    const montreal = new Promise<Files>(() => {});
+    const at = await page("07:45", { network: { quebec: files("quebec", "a", HOURLY), montreal } });
+    at.run("void switchCity('montreal', null)");
+    assert.equal(at.run("coming.city"), "montreal");
+    at.gone("");
+    assert.equal(at.run("coming"), null);
+    assert.equal(at.run("state.city"), "quebec");
+    assert.equal(at.addresses.at(-1), "replace ?city=quebec");
   });
 
   it("is followed by Back, and by nothing within the page", async () => {
