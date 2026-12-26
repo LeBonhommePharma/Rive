@@ -224,7 +224,9 @@ describe("a destination", () => {
     at.run("startTrip(0)");
     at.run("chooseMapOrigin()");
     assert.equal(at.box("nav").hidden, true, "the button that confirms the place is there now");
+    at.run("(state.camera.lon = 0)");
     at.press("geo-map-cancel");
+    assert.equal(at.run("Math.abs(state.camera.lon + 71.15) < 0.02"), true, "the map shows the trip again");
     assert.equal(at.box("nav").hidden, false);
     at.run("chooseMapOrigin()");
     at.run("locate()");
@@ -460,6 +462,19 @@ describe("the address of a trip", () => {
 });
 
 describe("the map", () => {
+  it("begins to look for another start at the one there is", async () => {
+    const at = await page();
+    at.run("(prefersReducedMotion = () => true)"); // the camera goes there at once
+    at.run("applyHere(-71.21, 46.81, 'manual', Date.now(), false)");
+    at.write("Arrivée");
+    at.pick();
+    for (const pitch of [0, 0.72]) {
+      at.run("(state.camera.pitch = pitch, fitTrip(currentTrip()), chooseMapOrigin())", { pitch });
+      const { lon, lat } = at.run("screenToWorld(innerWidth / 2, innerHeight / 2, state.camera, innerWidth, innerHeight)") as { lon: number; lat: number };
+      assert.ok(Math.abs(lon + 71.21) < 1e-4 && Math.abs(lat - 46.81) < 1e-4, `${lon}, ${lat} at pitch ${pitch}`);
+    }
+  });
+
   const PHONE = { matches: true, addEventListener() {} };
   const rect = (top: number, bottom: number, left = 0, right = 390) => ({ top, bottom, left, right, x: left, y: top, width: right - left, height: bottom - top });
   const NOWHERE = rect(0, 0, 0, 0);
@@ -515,6 +530,32 @@ describe("the map", () => {
 
     at.press("dest-clear");
     assert.equal(dot("C"), 1);
+  });
+
+  it("shows the line that was asked for, and lets go of it", async () => {
+    const at = await page();
+    at.run("(state.camera.lon = 0)");
+    at.write("1");
+    at.run("selectSearchHit({ kind: 'route', route: state.net.routes.get('quebec-1') }, true)");
+    assert.match(at.see("due"), /^Prochains .*1 .*08:00/);
+    assert.deepEqual([...(at.run("selectedRouteSet()") as Set<string>)], ["quebec-1"]);
+    assert.equal(at.run("Math.abs(state.camera.lon + 71.15) < 0.02"), true, "from end to end");
+    at.run("chooseLine(null)");
+    assert.equal(at.box("due").hidden, true);
+    assert.equal((at.run("selectedRouteSet()") as Set<string>).size, 0);
+  });
+
+  it("does not keep the line of a trip that has ended", async () => {
+    const at = await page();
+    at.write("Arrivée");
+    at.pick();
+    for (const end of ["stopTrip()", "letGoOfTrip()"]) {
+      at.run("startTrip(0)");
+      assert.equal(at.run("state.routeId"), "quebec-1");
+      at.run(end);
+      assert.equal(at.run("state.routeId"), null, end);
+      assert.equal(at.box("due").hidden, true, end);
+    }
   });
 
   it("is of the city that was asked for from the first moment", async () => {

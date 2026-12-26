@@ -1773,10 +1773,8 @@ function selectSearchHit(hit, destination) {
     // A line is nowhere to go to. It shows its departures, and the field is free for a place.
     if (destination) clearField("dest");
     else clearField("q");
-    state.routeId = hit.route.id;
-    renderLines();
-    renderDue();
     bumpSheet(false);
+    chooseLine(hit.route.id);
     reveal("due");
     moveTo(destination ? "dest" : "q", "due");
     return;
@@ -1814,13 +1812,22 @@ function renderLines() {
     .join("");
   box.querySelectorAll("button").forEach((btn) => {
     btn.onclick = () => {
-      state.routeId = btn.dataset.id;
-      renderLines();
-      renderDue();
-      if (!state.navigating) watched = "line";
+      // Pressed again, the line is let go of.
+      chooseLine(onChosenLine(btn.dataset.id) ? null : btn.dataset.id);
+      if (!state.navigating) watched = state.routeId ? "line" : "";
       pulseFromSelectedLine();
     };
   });
+}
+
+/** The line whose departures are wanted, or none. The map shows it from end to end, unless a trip has the map. */
+function chooseLine(routeId) {
+  state.routeId = routeId;
+  renderLines();
+  renderDue();
+  const route = state.trips.length ? null : state.net?.routes.get(routeId);
+  if (route) frame((route.dirs || []).flatMap((dir) => routeGeometry(dir.line)));
+  requestDraw();
 }
 
 function renderDue() {
@@ -1896,6 +1903,7 @@ function leaveDest() {
 
 /** A trip under way ends here: nothing follows it any more. */
 function letGoOfTrip() {
+  if (state.navigating) chooseLine(null); // the trip chose it, not the rider
   state.navigating = false;
   if (watched === "trip") {
     watched = "";
@@ -2431,6 +2439,11 @@ function chooseMapOrigin() {
   state.geoError = null;
   cancelFlight();
   minimizeSheet();
+  // The crosshair begins at the start there is, near which the other one mostly is. A tilted camera does not look straight at it.
+  const from = riderPoint();
+  const camera = { ...state.camera, zoom: Math.max(state.camera.zoom, 14.2) };
+  const sight = screenToWorld(innerWidth / 2, innerHeight / 2, camera, innerWidth, innerHeight);
+  flyTo({ lon: from.lon + camera.lon - sight.lon, lat: from.lat + camera.lat - sight.lat, zoom: camera.zoom });
   paintGeoAsk();
   document.getElementById("geo-ask")?.focus();
 }
@@ -2856,6 +2869,7 @@ function startTrip(index) {
 }
 
 function stopTrip() {
+  chooseLine(null);
   state.navigating = false;
   watched = "";
   paintNav();
@@ -3446,12 +3460,13 @@ let selSet = new Set();
 
 /** The selected stop's route ids. Rebuilt only when the stop or its routes array changes. */
 function selectedRouteSet() {
-  const stop = state.stop || null;
-  const routes = (stop && stop.routes) || null;
+  // The line the rider chose, or else those of the stop they are looking at.
+  const stop = state.routeId || state.stop || null;
+  const routes = state.routeId ? state.atlas.routes : (stop && stop.routes) || null;
   if (stop !== selStop || routes !== selRoutes) {
     selStop = stop;
     selRoutes = routes;
-    selSet = new Set(routes || []);
+    selSet = new Set(state.routeId ? routes.map((route) => route.id).filter(onChosenLine) : routes || []);
   }
   return selSet;
 }
@@ -3567,7 +3582,8 @@ function draw() {
   };
   if (!mapBusy && pitch > 0.15) drawRouteSet(true, true);
   drawAccessWays(w, h);
-  drawBuildings(w, h);
+  // Under a whole trip they are only specks.
+  if (!trip || showLocalRoutes || isMotionView()) drawBuildings(w, h);
   drawRouteSet(false, false);
   if (trip) {
     for (const leg of trip.legs || []) {
@@ -3723,7 +3739,7 @@ function draw() {
       const metro = stop.kind === 1;
       const temp = Boolean(stop.temporary);
       if (mapBusy && !picked && !metro && !temp && !end) continue;
-      const aside = trip && !picked && !temp && !onTrip.has(stop.id);
+      const aside = trip && !state.selectingOrigin && !picked && !temp && !onTrip.has(stop.id);
       const alt = temp ? 10 : 0;
       const [x, y] = worldToScreen(stop.lon, stop.lat, cam, w, h, alt);
       if (x < -10 || y < -10 || x > w + 10 || y > h + 10) continue;
@@ -4302,7 +4318,8 @@ document.getElementById("geo-map-cancel").onclick = () => {
   cancelLocation();
   state.selectingOrigin = false;
   paintGeoAsk();
-  bumpSheet();
+  bumpSheet(!state.dest);
+  if (currentTrip()) fitTrip(currentTrip()); // the map had gone looking for a start
   requestDraw();
 };
 const perms = document.getElementById("perms");
